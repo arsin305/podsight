@@ -1,5 +1,6 @@
 """Settings dialog for the management window."""
 from . import platform  # noqa: F401 — env/gi setup must run first
+from .platform import install_hint
 from gi.repository import Gtk, Gdk
 
 class SettingsDialog(Gtk.Dialog):
@@ -307,7 +308,7 @@ class SettingsDialog(Gtk.Dialog):
         self.hotkeys_enabled.set_active(self.config.settings.get("hotkeys_enabled", True))
         self.hotkeys_enabled.set_tooltip_text(
             "Cycle or jump focus between EVE clients from anywhere in-game.\n"
-            "Focus switching only — never sends input to clients.\n"
+            "Focus switching only; never sends input to clients.\n"
             "Takes effect after restarting PodSight.")
         behavior_box.pack_start(self.hotkeys_enabled, False, False, 0)
 
@@ -326,11 +327,12 @@ class SettingsDialog(Gtk.Dialog):
         behavior_box.pack_start(self.edge_snap, False, False, 0)
 
         if not TRAY_AVAILABLE:
+            tray_hint = install_hint("tray")
             for cb in (self.close_to_tray, self.start_in_tray):
                 cb.set_sensitive(False)
                 cb.set_tooltip_text(
                     "Requires the system tray backend:\n"
-                    "sudo dnf install libayatana-appindicator-gtk3")
+                    f"{tray_hint}")
 
         vbox.pack_start(behavior_box, False, False, 0)
 
@@ -394,7 +396,7 @@ class SettingsDialog(Gtk.Dialog):
         fps_box.pack_start(self.fps_25, False, False, 0)
 
         self.fps_30 = Gtk.RadioButton.new_with_label_from_widget(self.fps_10, "30 FPS")
-        self.fps_30.set_tooltip_text("30 FPS — higher CPU usage, best with 1-2 clients")
+        self.fps_30.set_tooltip_text("30 FPS: higher CPU usage, best with 1-2 clients")
         fps_box.pack_start(self.fps_30, False, False, 0)
 
         # Set current FPS selection

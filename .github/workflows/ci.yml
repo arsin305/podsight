@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GTK3 and libwnck bindings
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 gir1.2-wnck-3.0
+
+      - name: Syntax check
+        run: python3 -m py_compile podsight.py podsight_pkg/*.py tests/*.py
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v

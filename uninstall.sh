@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PodSight uninstaller — removes everything install.sh created.
+# PodSight uninstaller (removes everything install.sh created).
 # Settings (~/.config/podsight) and logs (~/.local/state/podsight) are kept;
 # the commands to remove those too are printed at the end.
 set -euo pipefail

@@ -6,6 +6,100 @@ gi loads). Every module that touches gi.repository imports this module first.
 import os, warnings
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
+
+# ---------------------------------------------------------------------------
+# Distro detection & install hints (Ubuntu/Debian, Fedora/RHEL, Arch)
+# ---------------------------------------------------------------------------
+_INSTALL_COMMANDS = {
+    "core": {
+        "fedora": "sudo dnf install python3 python3-gobject gtk3 libwnck3",
+        "debian": "sudo apt install python3 python3-gi gir1.2-gtk-3.0 gir1.2-wnck-3.0",
+        "arch":   "sudo pacman -S python python-gobject gtk3 libwnck3",
+    },
+    "xwayland": {
+        "fedora": "sudo dnf install xorg-x11-server-Xwayland",
+        "debian": "sudo apt install xwayland",
+        "arch":   "sudo pacman -S xorg-xwayland",
+    },
+    "layer_shell": {
+        "fedora": "sudo dnf install gtk-layer-shell",
+        "debian": "sudo apt install gir1.2-gtklayershell-0.1",
+        "arch":   "sudo pacman -S gtk-layer-shell",
+    },
+    "tray": {
+        "fedora": "sudo dnf install libayatana-appindicator-gtk3",
+        "debian": "sudo apt install gir1.2-ayatanaappindicator3-0.1",
+        "arch":   "sudo pacman -S libayatana-appindicator",
+    },
+    "focus_tools": {
+        "fedora": "sudo dnf install wmctrl xdotool",
+        "debian": "sudo apt install wmctrl xdotool",
+        "arch":   "sudo pacman -S wmctrl xdotool",
+    },
+    "xdotool": {
+        "fedora": "sudo dnf install xdotool",
+        "debian": "sudo apt install xdotool",
+        "arch":   "sudo pacman -S xdotool",
+    },
+}
+
+_DISTRO_LABELS = (
+    ("fedora", "Fedora"),
+    ("debian", "Ubuntu/Debian"),
+    ("arch",   "Arch"),
+)
+
+
+def detect_distro_family(os_release_text=None):
+    """Return 'fedora', 'debian', 'arch', or None based on /etc/os-release."""
+    if os_release_text is None:
+        try:
+            with open("/etc/os-release", "r", encoding="utf-8") as f:
+                os_release_text = f.read()
+        except OSError:
+            return None
+
+    tokens = []
+    for raw in os_release_text.splitlines():
+        line = raw.strip()
+        if line.startswith(("ID=", "ID_LIKE=")):
+            _, val = line.split("=", 1)
+            val = val.strip().strip('"').strip("'").lower()
+            tokens.extend(val.split())
+
+    for tok in tokens:
+        if tok in ("fedora", "rhel", "centos", "rocky", "almalinux", "nobara", "bazzite"):
+            return "fedora"
+        if tok in ("ubuntu", "debian", "pop", "linuxmint", "elementary", "zorin"):
+            return "debian"
+        if tok in ("arch", "endeavouros", "cachyos", "manjaro", "steamos", "garuda"):
+            return "arch"
+    return None
+
+
+def install_hint(feature, family=None):
+    """Return a distro-specific package install command (or all 3 if unknown)."""
+    cmds = _INSTALL_COMMANDS.get(feature, {})
+    fam = family if family is not None else detect_distro_family()
+    if fam in cmds:
+        return cmds[fam]
+    return "\n".join(
+        f"  {label}: {cmds[key]}"
+        for key, label in _DISTRO_LABELS
+        if key in cmds
+    )
+
+
+def _format_hint_lines(feature, prefix="  "):
+    """Format install_hint() with consistent indentation for console output."""
+    hint = install_hint(feature)
+    if "\n" in hint:
+        return hint
+    return f"{prefix}{hint}"
+
+
+_IS_GNOME_DESKTOP = "gnome" in os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
+
 # Wayland detection: if running under Wayland, force GDK to use the X11/XWayland
 # backend. EVE Online on Linux always runs through Wine/Proton -> XWayland, so
 # window capture via GdkX11 works correctly. Native Wayland capture requires
@@ -14,7 +108,7 @@ _WAYLAND_SESSION = bool(os.environ.get("WAYLAND_DISPLAY") or
                         os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland")
 if _WAYLAND_SESSION:
     os.environ["GDK_BACKEND"] = "x11"
-    print("[podsight] Wayland detected — running via XWayland backend.")
+    print("[podsight] Wayland detected: running via XWayland backend.")
     print("[podsight] EVE clients (Wine/Proton) are XWayland windows, capture works normally.")
 else:
     os.environ.setdefault("GDK_BACKEND", "x11")
@@ -23,26 +117,41 @@ else:
 # Detect gtk-layer-shell for native Wayland OVERLAY support.
 # The main process stays on x11 backend (Wnck requires it); layer-shell
 # thumbnails run as subprocesses with GDK_BACKEND=wayland.
+# We MUST call GtkLayerShell.is_supported() (not just import the typelib):
+# GNOME Mutter does not implement zwlr_layer_shell_v1 even if the package is
+# installed.
 _LAYER_SHELL_AVAILABLE = False
+_LAYER_SHELL_PROBE_STATUS = "not_wayland"
 if _WAYLAND_SESSION:
     import subprocess as _sp, sys as _sys
+    _LAYER_SHELL_PROBE_STATUS = "missing"
     try:
         _r = _sp.run(
             [_sys.executable, "-c",
              "import os; os.environ['GDK_BACKEND']='wayland';"
-             "import gi; gi.require_version('GtkLayerShell','0.1');"
-             "from gi.repository import GtkLayerShell; print('ok')"],
+             "import gi; gi.require_version('Gtk','3.0');"
+             "gi.require_version('GtkLayerShell','0.1');"
+             "from gi.repository import Gtk, GtkLayerShell;"
+             "Gtk.init([]);"
+             "print('supported' if GtkLayerShell.is_supported() else 'unsupported')"],
             capture_output=True, timeout=5)
-        _LAYER_SHELL_AVAILABLE = b'ok' in _r.stdout
+        if b"supported" in _r.stdout and b"unsupported" not in _r.stdout:
+            _LAYER_SHELL_AVAILABLE = True
+            _LAYER_SHELL_PROBE_STATUS = "supported"
+        elif b"unsupported" in _r.stdout:
+            _LAYER_SHELL_PROBE_STATUS = "unsupported"
     except Exception:
         pass
     del _sp, _sys
     if _LAYER_SHELL_AVAILABLE:
-        print("[podsight] gtk-layer-shell detected — thumbnails will use Wayland OVERLAY (above fullscreen).")
+        print("[podsight] gtk-layer-shell supported: thumbnails will use Wayland OVERLAY (above fullscreen).")
+    elif _LAYER_SHELL_PROBE_STATUS == "unsupported":
+        print("[podsight] Wayland compositor does not support gtk-layer-shell (e.g., GNOME Mutter): using XWayland windows.")
+    elif _IS_GNOME_DESKTOP:
+        print("[podsight] GNOME Wayland detected (Mutter does not support gtk-layer-shell): using XWayland windows.")
     else:
-        print("[podsight] gtk-layer-shell not found — thumbnails may go under Fixed Window EVE.")
-        print("[podsight]   Fedora:  sudo dnf install gtk-layer-shell")
-        print("[podsight]   Ubuntu:  sudo apt install gir1.2-gtklayershell-0.1")
+        print("[podsight] gtk-layer-shell not found: thumbnails may go under Fixed Window EVE.")
+        print(f"[podsight] {_format_hint_lines('layer_shell', prefix='')}")
 
 import gi
 try:
@@ -51,10 +160,9 @@ try:
     gi.require_version('GdkX11', '3.0')
 except ValueError as _e:
     missing = str(_e)
-    print(f"\n[podsight] ERROR: Missing GObject Introspection typelib — {missing}")
+    print(f"\n[podsight] ERROR: Missing GObject Introspection typelib: {missing}")
     print("  Install the required system packages and try again:")
-    print("  Fedora:  sudo dnf install libwnck3 gtk3 python3-gobject")
-    print("  Ubuntu:  sudo apt install gir1.2-wnck-3.0 gir1.2-gtk-3.0 python3-gi")
+    print(_format_hint_lines("core"))
     raise SystemExit(1)
 from gi.repository import Gtk, Gdk, GdkPixbuf, Wnck, GLib, GdkX11
 import ctypes, ctypes.util
@@ -74,6 +182,18 @@ SCRIPT_BASENAME = os.path.basename(os.sys.argv[0] or "podsight.py")
 # ---------------------------------------------------------------------------
 _xlib      = None
 _xlib_dpy  = None   # our own Display* for XQueryTree / child discovery
+_x_error_callbacks   = {}    # int(Display*) -> callable(dpy, ev)
+_x_error_handler_ref = None  # keep CFUNCTYPE alive (GC guard)
+
+
+def _dpy_key(dpy):
+    """Normalize a ctypes Display* pointer (int or c_void_p) to an int key."""
+    if dpy is None:
+        return 0
+    if isinstance(dpy, ctypes.c_void_p):
+        return dpy.value or 0
+    return int(dpy)
+
 
 def _get_xlib():
     global _xlib
@@ -85,7 +205,48 @@ def _get_xlib():
             _xlib.XOpenDisplay.argtypes = [ctypes.c_char_p]
             _xlib.XQueryTree.restype    = ctypes.c_int
             _xlib.XFree.restype         = ctypes.c_int
+            _xlib.XSetErrorHandler.restype  = ctypes.c_void_p
+            _xlib.XSetErrorHandler.argtypes = [ctypes.c_void_p]
     return _xlib
+
+
+def _dispatch_x_error(err_dpy, err_ev):
+    """Route process-global libX11 errors to the callback for `err_dpy`."""
+    cb = _x_error_callbacks.get(_dpy_key(err_dpy))
+    if cb is not None:
+        try:
+            cb(err_dpy, err_ev)
+        except Exception:
+            pass
+    return 0
+
+
+def register_x_error_handler(dpy, callback):
+    """Register a non-fatal X11 error callback for a specific Display*.
+
+    XSetErrorHandler is process-global in libX11, so modules opening separate
+    Display connections (capture, hotkeys) must share one dispatcher instead
+    of overwriting each other's handler.
+    """
+    global _x_error_handler_ref
+    key = _dpy_key(dpy)
+    if not key:
+        return
+    _x_error_callbacks[key] = callback
+    if _x_error_handler_ref is None:
+        xlib = _get_xlib()
+        if not xlib:
+            return
+        handler_type = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+        _x_error_handler_ref = handler_type(_dispatch_x_error)
+        xlib.XSetErrorHandler(_x_error_handler_ref)
+
+
+def unregister_x_error_handler(dpy):
+    """Remove a previously registered Display* error callback."""
+    key = _dpy_key(dpy)
+    if key:
+        _x_error_callbacks.pop(key, None)
 
 def _xlib_display():
     global _xlib_dpy

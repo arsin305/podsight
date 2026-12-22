@@ -1,127 +1,76 @@
 # PodSight
 
-**PodSight — live thumbnail previews for multiboxing EVE Online on Linux.**
-(Formerly *EVE-O Preview for Linux*.)
-Click to focus clients, drag to reposition, and zoom on hover.
-Features customizable borders, character overlays, and real time updates.
-Built from the ground up in Python/GTK3 supports X11 and Wayland via XWayland.
+Live thumbnail previews for multiboxing EVE Online on Linux (formerly *EVE-O Preview for Linux*). Inspired by [EVE-O Preview](https://github.com/Phrynohyas/eve-o-preview) for Windows, written in Python with GTK3 and `libwnck`. Works on X11 and on Wayland via XWayland, with optional `gtk-layer-shell` overlays on compositors that support it.
 
-![Python Version](https://img.shields.io/badge/python-3.8+-blue.svg)
-![License](https://img.shields.io/badge/license-MIT-green.svg)
-![Platform](https://img.shields.io/badge/platform-Linux-orange.svg)
-
-> Inspired by [EVE O Preview for Windows](https://github.com/Phrynohyas/eve-o-preview) not a port, but an independent implementation for Linux.
-
----
-
-## Features
-
-- **Live Thumbnails:** Real time preview of all running EVE Online clients
-- **Click to Focus:** Left click any thumbnail to instantly switch to that client
-- **Drag to Reposition:** Left drag or right drag to move thumbnails anywhere on screen
-- **Ctrl+Click to Minimize:** Quickly minimize a client without alt tabbing
-- **Hotkey Switching:** Ctrl+Alt+←/→ cycles clients, Ctrl+Alt+1-9 jumps directly — from anywhere in-game (focus change only, never sends input)
-- **Zoom on Hover:** Thumbnails enlarge when moused over (configurable zoom factor)
-- **Active Client Highlighting:** Configurable colored border shows which client has focus
-- **Character Name Overlay:** Displays character name on each thumbnail
-- **Hide Active Client:** Optionally hide the thumbnail for the currently focused client
-- **Adjustable FPS:** 10, 15, 25, or 30 FPS to balance smoothness vs. CPU usage
-- **Persistent Positions:** Thumbnail positions saved and restored between sessions
-- **Pin Thumbnails:** Middle-click a thumbnail to lock it in place (📌 indicator); middle-click again to unlock
-- **Snapping:** Optional 32 px grid snapping while dragging and edge snapping (thumbnails click flush against each other)
-- **Saved Layouts:** Save the current arrangement as a named profile and re-apply it any time from the Layouts menu
-- **System Tray:** Optional tray icon with Show/Hide and Quit; close-to-tray and start-in-tray settings (requires `libayatana-appindicator-gtk3`)
-- **Wayland Support:** Auto detects Wayland and uses XWayland backend; optional gtk-layer-shell for proper overlay support above fullscreen EVE windows
-- **MultiClient Stability:** GLib priority scheduling keeps UI responsive with 2+ EVE clients
-
----
-
-## Support
-If you enjoy my work, feel free to buy me a coffee!
-
+![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)
+![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
+![Platform: Linux](https://img.shields.io/badge/platform-Linux-orange.svg)
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/U7U31XQGE8)
-
-## Demo
 
 [![Watch the demo](https://img.youtube.com/vi/tEMvtQaRbco/maxresdefault.jpg)](https://www.youtube.com/watch?v=tEMvtQaRbco)
 
-> Walkthrough: launch, detect clients, click-to-focus, drag thumbnails, system tray, and settings.
+## What it does
 
----
+- Live thumbnails for every running EVE client, scaled server-side via XComposite + XRender (10, 15, 25, or 30 FPS)
+- Click a thumbnail to focus that client; Ctrl+click to minimize it
+- Focus-switching hotkeys (`Ctrl+Alt+Left/Right` to cycle, `Ctrl+Alt+1-9` to jump directly; focus only, never broadcasts input)
+- Drag to move thumbnails, middle-click to pin/unpin, optional 32 px grid and edge snapping, and saved layout profiles
+- Hover zoom, character name overlay, active client border highlight, and optional hide-active-client toggle
+- Optional system tray icon (`libayatana-appindicator`) with close-to-tray and start-in-tray options
+- Wayland overlay support via `gtk-layer-shell` on KDE Plasma, Sway, Hyprland, and other wlroots compositors
 
 ## Screenshots
 
-| Description | Image |
+| | |
 |---|---|
-| **Dual Client Active Border** Colored border highlights which client has focus. | ![Active border](screenshots/dual-client-active-screen-border.png) |
-| **Dual Client Management Window** Lists detected EVE clients with live thumbnails. | ![Dual client](screenshots/dual-client.png) |
-| **Single Client** Monitoring one EVE client with thumbnail overlay. | ![Single client](screenshots/single-client.png) |
-| **Management Window** Shows session type (Wayland/X11) and backend info. | ![Client monitor](screenshots/client-monitor.png) |
-| **Settings Display** Adjust thumbnail size, opacity, and active border color. | ![Display settings](screenshots/settings.png) |
-| **Settings Behavior** Configure always on top, overlays, zoom, tray, and refresh rate. | ![Behavior settings](screenshots/behavior.png) |
-| **System Tray** Show/Hide and Quit from the tray icon. | ![Tray menu](screenshots/tray.png) |
+| Active client border highlight | ![Active border](screenshots/dual-client-active-screen-border.png) |
+| Dual-client management window | ![Dual client](screenshots/dual-client.png) |
+| Single client preview | ![Single client](screenshots/single-client.png) |
+| Session and backend status | ![Client monitor](screenshots/client-monitor.png) |
+| Display settings | ![Display settings](screenshots/settings.png) |
+| Behavior settings | ![Behavior settings](screenshots/behavior.png) |
+| System tray menu | ![Tray menu](screenshots/tray.png) |
 
----
+## Requirements
 
-## System Requirements
+- Linux with X11, or Wayland + XWayland
+- Python 3.8+, PyGObject, GTK 3, and `libwnck` 3 (no pip dependencies)
+- Optional: `wmctrl` and `xdotool` (click-to-focus reliability), `gtk-layer-shell` (overlay above fullscreen clients on KDE/wlroots), `libayatana-appindicator` (system tray)
 
-### Required
+Tested on Fedora 44 (KDE Plasma 6 Wayland + `gtk-layer-shell`) and Ubuntu 26.04 (GNOME Wayland via XWayland) with EVE Online through Steam/Proton.
 
-- **OS:** Linux
-- **Python:** 3.8+
-- **Display Server:** X11 or Wayland with XWayland
-- **GTK 3** and **libwnck 3**
-- **GdkX11** (included with GTK3 X11 backend)
+## Install
 
-### Optional
+### 1. System packages
 
-- **gtk-layer-shell** enables overlay thumbnails above fullscreen EVE clients on Wayland compositors
-- **wmctrl** used as a fallback focus activation strategy
-- **xdotool** additional fallback for XWayland window activation
-
-### Tested On
-
-- Fedora 44 KDE Plasma 6 (Wayland) with XWayland
-- EVE Online via Steam (Proton/Wine XWayland)
-
----
-
-## Installation
-
-### Fedora / RHEL
-
+**Fedora / RHEL**
 ```bash
 sudo dnf install python3 python3-gobject gtk3 libwnck3
 
-# Optional improves click-to-focus reliability:
-sudo dnf install wmctrl xdotool
-
-# Optional Wayland overlay support (recommended on KDE Plasma / GNOME Wayland):
-sudo dnf install gtk-layer-shell libayatana-appindicator-gtk3
+# Optional (recommended)
+sudo dnf install wmctrl xdotool gtk-layer-shell libayatana-appindicator-gtk3
 ```
 
-### Ubuntu / Debian
-
+**Ubuntu / Debian**
 ```bash
 sudo apt install python3 python3-gi gir1.2-gtk-3.0 gir1.2-wnck-3.0
 
-# Optional improves click-to-focus reliability:
-sudo apt install wmctrl xdotool
+# Optional (recommended)
+sudo apt install wmctrl xdotool gir1.2-ayatanaappindicator3-0.1
 
-# Optional Wayland overlay support and system tray:
-sudo apt install gir1.2-gtklayershell-0.1 gir1.2-ayatanaappindicator3-0.1
+# Only needed on KDE/wlroots Wayland (GNOME Mutter does not support layer-shell)
+sudo apt install gir1.2-gtklayershell-0.1
 ```
 
-### Arch Linux
-
+**Arch Linux**
 ```bash
-sudo pacman -S python gtk3 libwnck3
+sudo pacman -S python python-gobject gtk3 libwnck3
 
-# Optional:
-sudo pacman -S wmctrl xdotool gtk-layer-shell
+# Optional (recommended)
+sudo pacman -S wmctrl xdotool gtk-layer-shell libayatana-appindicator
 ```
 
-### Get PodSight
+### 2. Install PodSight
 
 ```bash
 git clone https://github.com/arsin305/podsight.git
@@ -129,208 +78,82 @@ cd podsight
 ./install.sh
 ```
 
-The installer is per-user (no sudo): it copies the app to `~/.local/share/podsight/`, adds a **PodSight** entry with icon to your application menu, and creates a `podsight` command. It checks required dependencies and prints the `dnf` command for any optional ones. Remove everything with `./uninstall.sh`.
+`install.sh` is per-user (no `sudo`). It copies the app to `~/.local/share/podsight/`, adds a desktop menu entry, and creates `~/.local/bin/podsight` (logs go to `~/.local/state/podsight/podsight.log`). Remove everything with `./uninstall.sh`.
 
-Prefer running straight from the repo? That still works:
+To run straight from the checkout without installing:
 
 ```bash
 python3 podsight.py
 ```
 
----
-
-## Usage
-
-1. Start your EVE Online clients (Steam, Lutris, or standalone Wine)
-2. Launch **PodSight** from your application menu (or run `podsight`, or `python3 podsight.py` from the repo). When launched from the menu, terminal output goes to `~/.local/state/podsight/podsight.log`.
-
-The management window will appear showing session type (X11/Wayland) and backend info. EVE clients are detected automatically thumbnails appear once a character is loaded and the window title resolves to `EVE - CharacterName`.
-
-### Controls
+## Controls
 
 | Action | Input |
 |---|---|
 | Focus client | Left-click thumbnail |
 | Move thumbnail | Left-drag or right-drag |
 | Minimize client | Ctrl + Left-click thumbnail |
-| Zoom thumbnail | Hover (if enabled) |
-| Next / previous client | Ctrl+Alt+Right / Ctrl+Alt+Left |
-| Focus client 1–9 | Ctrl+Alt+1 … Ctrl+Alt+9 |
 | Pin / unpin thumbnail | Middle-click thumbnail |
-
-### Debug Mode
-
-```bash
-python3 podsight.py --debug
-```
-
-Enables per-frame capture diagnostics in the terminal.
-
-```bash
-python3 podsight.py --stats
-```
-
-Prints performance counters (per-thumbnail FPS, average capture time, process RSS) to stderr every 5 seconds.
-
-For IPC message tracing (layer-shell subprocess communication):
-
-```bash
-PODSIGHT_IPC_DEBUG=1 python3 podsight.py
-```
-
----
+| Zoom thumbnail | Hover (when enabled) |
+| Next / previous client | `Ctrl+Alt+Right` / `Ctrl+Alt+Left` |
+| Focus client 1-9 | `Ctrl+Alt+1` through `Ctrl+Alt+9` |
 
 ## Configuration
 
-Settings are stored at `~/.config/podsight/config.json` (settings from the old `~/.config/eve-o-preview-linux/` location are migrated automatically on first run) and can be edited through the Settings dialog in the management window (gear icon in the header bar).
+Settings live in `~/.config/podsight/config.json` (migrated automatically from `~/.config/eve-o-preview-linux/` on first run) and can be changed from the gear icon in the management window.
 
-| Setting | Default | Description |
+| Setting | Default | Notes |
 |---|---|---|
-| Thumbnail size | 320 × 200 px | Width and height of each thumbnail |
-| Opacity | 0.95 | Thumbnail transparency (0.0–1.0) |
+| Thumbnail size | 320 x 200 px | Width and height per preview |
+| Opacity | 0.95 | 0.2 to 1.0 |
 | Always on top | On | Keep thumbnails above other windows |
-| Hide active client | Off | Hide the thumbnail for the focused EVE client |
-| Character name overlay | On | Show character name on each thumbnail |
-| Zoom on hover | On | Enlarge thumbnail when mouse hovers over it |
-| Zoom factor | 1.25× | How much to enlarge on hover (1.1–2.0) |
-| Refresh rate | 10 FPS | Thumbnail update frequency |
-| Active border color | #00FF00 | Border color for the active client's thumbnail |
-| Close to tray | Off | Closing the window hides to the system tray instead of quitting |
-| Start hidden in tray | Off | Launch with only the tray icon showing |
-| Client-switching hotkeys | On | Ctrl+Alt global hotkeys for cycling/jumping between clients |
-| Snap to grid | Off | Quantize thumbnail drags to a 32 px grid |
-| Edge snapping | Off | Thumbnails click flush against each other on release |
+| Hide active client | Off | Hide the thumbnail for the focused client |
+| Character name overlay | On | Show character name at the top of each thumbnail |
+| Zoom on hover | On | Enlarge thumbnail on mouseover (default 1.25x) |
+| Refresh rate | 10 FPS | 10, 15, 25, or 30 FPS |
+| Active border color | `#00FF00` | Hex color for the active client border |
+| Close to tray / Start in tray | Off | Requires `libayatana-appindicator` |
+| Client-switching hotkeys | On | `Ctrl+Alt` arrows and 1-9 |
+| Snap to grid / Edge snapping | Off | 32 px grid and flush thumbnail edges |
 
-Example `config.json`:
+## How it works
 
-```json
-{
-  "thumbnail_width": 320,
-  "thumbnail_height": 200,
-  "opacity": 0.95,
-  "always_on_top": true,
-  "hide_active_client": false,
-  "zoom_on_hover": true,
-  "zoom_factor": 1.25,
-  "show_overlay": true,
-  "refresh_fps": 10,
-  "active_border_color": "#00FF00",
-  "thumbnail_positions": {}
-}
+EVE Online runs under Wine/Proton, so its windows are XWayland windows even on a Wayland desktop. PodSight discovers clients through `libwnck` (matching `EVE - <Character>` titles and process command lines while filtering out the launcher) and captures them using `XComposite` + `XRender`. Scaling happens on the X server so only thumbnail-sized frames (~250 KB) cross the socket instead of full-resolution frames (~8 MB). If those extensions are unavailable, capture falls back to `Gdk.pixbuf_get_from_window()`.
+
+On Wayland compositors that implement `zwlr_layer_shell_v1` (KDE Plasma, Sway, Hyprland), thumbnails render in `GDK_BACKEND=wayland` layer-shell OVERLAY surfaces so they stay above fullscreen EVE windows. On X11 and GNOME Wayland (Mutter does not implement layer-shell), thumbnails render as always-on-top X11/XWayland windows.
+
+For a deeper look at the modules, see [CODE_WALKTHROUGH.md](CODE_WALKTHROUGH.md).
+
+## Performance and debugging
+
+Measured on Fedora KDE (3 clients at 25 FPS): ~2-3 ms capture time, ~70 MB main-process RSS. Measured on Ubuntu GNOME (2 clients at 10 FPS): ~1-2 ms capture time, ~80 MB RSS.
+
+```bash
+python3 podsight.py --debug               # per-frame capture diagnostics
+python3 podsight.py --stats               # FPS, capture latency, and RSS every 5 s
+PODSIGHT_IPC_DEBUG=1 python3 podsight.py  # trace layer-shell IPC messages
 ```
-
----
-
-## How It Works
-
-EVE Online on Linux runs through Wine/Proton, which creates XWayland windows. The script uses `libwnck` to discover EVE client windows by matching process command lines against `exefile.exe`, `eve.exe`, and `steam_app_8500`. Window content is captured server-side: XComposite provides each client's offscreen backing pixmap and XRender scales it down on the X server, so only thumbnail-sized images (~250 KB) cross the connection instead of full frames (~8 MB). If those extensions are unavailable, it falls back to `GdkX11.gdk_pixbuf_get_from_window()` capture. Thumbnails render as always-on-top GTK windows.
-
-**On Wayland with gtk-layer-shell installed**, each thumbnail is rendered by a separate subprocess running with `GDK_BACKEND=wayland`. These subprocesses create layer-shell OVERLAY surfaces guaranteed by the Wayland compositor to appear above all other windows, including fullscreen EVE clients. The main process captures frames via GdkX11 and sends them to each subprocess over stdin/stdout pipes.
-
-**On X11**, thumbnails are regular GTK windows with `keep-above` hints.
-
-**Click-to-focus** uses a multi-strategy approach: direct Xlib calls (`_NET_ACTIVE_WINDOW`, `XSetInputFocus`, `WM_TAKE_FOCUS`) that bypass WM focus-stealing prevention, with `wmctrl` and `xdotool` as fallbacks when available.
-
-**Multi-client stability** is achieved through GLib source priorities:
-
-- Capture timers run at `PRIORITY_LOW` (300) frame updates yield to everything else
-- IPC callbacks (click, hover, drag) run at `PRIORITY_HIGH` (-100) always processed first
-- GTK input events run at `PRIORITY_DEFAULT` (0)  management window stays responsive
-
----
 
 ## Troubleshooting
 
-### Wayland Sessions
+- **Thumbnails not showing up:** Make sure the character is loaded past character select (title resolves to `EVE - CharacterName`) and check `ps aux | grep exefile`.
+- **Click-to-focus not switching windows:** Install `wmctrl` and `xdotool`, then watch `[click]` lines in terminal output to see which strategy ran.
+- **Thumbnails behind EVE on Wayland:** On KDE Plasma, Sway, or Hyprland, install `gtk-layer-shell`. On GNOME Wayland (Mutter), run EVE in **Fixed Window** (borderless) or **Windowed** mode rather than exclusive fullscreen.
+- **Black thumbnails:** Check that startup logs say `Server-side capture active (XComposite + XRender)` and that GPU/Mesa drivers are current.
 
-The app works on Wayland automatically it forces `GDK_BACKEND=x11` for the main process and uses XWayland for window capture. No manual session switching required.
+## Contributing and issues
 
-For best results on Wayland, install **gtk-layer-shell** (see Installation). Without it, thumbnails may appear behind fullscreen EVE clients.
+Bug reports and PRs are welcome at [github.com/arsin305/podsight/issues](https://github.com/arsin305/podsight/issues). Please include your distro, desktop environment, `echo $XDG_SESSION_TYPE`, and terminal output when filing an issue.
 
-```bash
-echo $XDG_SESSION_TYPE  # "wayland" or "x11"  both work
-```
-
-### Common Issues
-
-**Thumbnails not appearing**
-- Ensure EVE clients are running: `ps aux | grep exefile`
-- Clients need to be past the login screen  detection happens once the window title resolves to `EVE - CharacterName`
-
-**Click-to-focus not working**
-- Install `wmctrl` and `xdotool` for additional activation strategies
-- Check terminal output for `[click]` log messages showing which strategy succeeds
-
-**Thumbnails behind fullscreen EVE on Wayland**
-- Install `gtk-layer-shell`  this is required for thumbnails to render above fullscreen XWayland surfaces on Wayland compositors
-
-**Black thumbnails**
-- Ensure Mesa/GPU drivers are up to date
-- Check the startup log: `Server-side capture active` should appear; if it reports legacy capture, your X server lacks XComposite/XRender
-- A client at the login/character-select screen may briefly show its icon instead — this resolves once the character loads
-
----
-
-## Performance
-
-Since v0.7.0, capture is scaled on the X server (XComposite + XRender), so cost no longer grows with client window size — only with thumbnail size and FPS. Measured on a 3-client session: ~2–3 ms per capture, 25 FPS locked, ~70 MB RSS. Four clients at 25 FPS use only a few percent of the GLib main loop, so pick whatever FPS looks smooth; 15–25 FPS is a good default. If PodSight ever reports the legacy capture path at startup, drop to 10 FPS and smaller thumbnails.
-
----
-
-## Legal & Compliance
-
-**Third-Party Tool Disclaimer:**
-This is an unofficial, community-created tool and is **not affiliated with, endorsed by, or supported by CCP Games**.
-EVE Online™ is a registered trademark of CCP hf.
-
-**What This Tool Does:**
-PodSight is a passive observation tool that creates visual thumbnails of EVE Online client windows. It does *not*:
-- Modify game files or memory
-- Inject code into the client
-- Automate gameplay
-- Send or intercept network traffic
-
-**User Responsibility:**
-By using this tool, you acknowledge that:
-- You are responsible for ensuring compliance with [CCP's EULA](https://community.eveonline.com/support/policies/eve-eula-en/) and [Third Party Policy](https://support.eveonline.com/hc/en-us/articles/202732751-Third-Party-Applications-and-Other-Software)
-- Provided "as-is" without warranty
-- Developer(s) are not liable for any consequences from use
-
----
-
-## Contributing
-
-Pull requests welcome! For major changes, please [open an issue](https://github.com/arsin305/podsight/issues) first.
+Run the offline checks before opening a PR:
 
 ```bash
-git clone https://github.com/arsin305/podsight.git
-cd podsight
-python3 podsight.py
+python3 -m py_compile podsight.py podsight_pkg/*.py tests/*.py
+python3 -m unittest discover -s tests -v
 ```
 
----
+## Disclaimer & License
 
-## Links
+Unofficial community tool, not affiliated with or endorsed by CCP Games. EVE Online is a registered trademark of CCP hf. PodSight only displays window previews and switches window focus; it does not read game memory, modify files, or broadcast input. You are responsible for compliance with CCP's EULA and Third Party Policy.
 
-- [EVE Online](https://www.eveonline.com/)
-- [EVE-O Preview for Windows](https://github.com/Phrynohyas/eve-o-preview)
-- [Report Issues](https://github.com/arsin305/podsight/issues)
-
----
-
-## Support
-
-If you encounter issues:
-1. Review the troubleshooting section above
-2. Check open [GitHub issues](https://github.com/arsin305/podsight/issues)
-3. Include when reporting:
-   - Linux distro and version
-   - Desktop environment and session type (`echo $XDG_SESSION_TYPE`)
-   - Terminal output from the script
-   - Screenshot if applicable
-
----
-
-## License
-
-Licensed under the **MIT License** see [LICENSE](LICENSE).
+MIT License. See [LICENSE](LICENSE).

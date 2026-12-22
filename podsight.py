@@ -11,7 +11,7 @@ from podsight_pkg import platform
 from podsight_pkg import __version__
 from podsight_pkg.app import EVEOPreview
 from podsight_pkg.stats import STATS
-from podsight_pkg.platform import _WAYLAND_SESSION
+from podsight_pkg.platform import _WAYLAND_SESSION, _format_hint_lines
 from podsight_pkg import tray
 from podsight_pkg import hotkeys
 from gi.repository import Gtk, Gdk, Wnck, GLib
@@ -30,12 +30,12 @@ def main():
         if _WAYLAND_SESSION:
             print("[podsight] ERROR: Wnck could not connect via XWayland.")
             print("  Make sure XWayland is installed and running:")
-            print("  Fedora: sudo dnf install xorg-x11-server-Xwayland")
+            print(_format_hint_lines("xwayland"))
         else:
             print("[podsight] ERROR: Wnck failed to get a default screen. Ensure X11/XWayland is available.")
         return
     if STATS:
-        print("[stats] performance counters enabled — reporting every 5s to stderr",
+        print("[stats] performance counters enabled: reporting every 5s to stderr",
               file=os.sys.stderr)
         STATS.start()
     app = EVEOPreview()
@@ -46,8 +46,8 @@ def main():
     if tray.TRAY_AVAILABLE:
         app_tray = tray.Tray(app)
     else:
-        print("[podsight] Tray backend not found — tray options disabled.")
-        print("[podsight]   Fedora: sudo dnf install libayatana-appindicator-gtk3")
+        print("[podsight] Tray backend not found: tray options disabled.")
+        print(f"[podsight] {_format_hint_lines('tray', prefix='')}")
 
     def _on_delete(widget, _event):
         if app_tray and widget.config.settings.get("close_to_tray", False):

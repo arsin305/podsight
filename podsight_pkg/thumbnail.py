@@ -1,8 +1,8 @@
 """ThumbnailWindow: one live preview per EVE client, including the capture loop."""
-import os, time, ctypes
+import os, time, ctypes, shutil, subprocess
 from . import platform  # noqa: F401 — env/gi setup must run first
 from .platform import (DEBUG_CAPTURE, _net_activate_window, _get_child_xids,
-                       _get_xlib, _xlib_display,
+                       _get_xlib, _xlib_display, install_hint,
                        _LAYER_SHELL_AVAILABLE, _WAYLAND_SESSION)
 from .layer_shell import _LayerShellDisplay
 from . import capture
@@ -114,19 +114,126 @@ class ThumbnailWindow(Gtk.Window):
             else:
                 self.hotkey_label.hide()
 
-    def activate_client(self):
-        """Bring this client to the front — same cascade as clicking the
-        thumbnail. Used by hotkey switching (focus change only, never input)."""
-        action = getattr(self, "_click_action", None)
-        if action is not None:          # layer-shell path: full cascade
-            action()
-        else:                           # X11 path: Wnck activation
+    _warned_missing_tools = set()
+
+    def activate_client(self, debounce=False):
+        """Bring this client to the front using the full multi-strategy cascade.
+
+        Shared by layer-shell clicks, X11/XWayland clicks, and hotkey switching
+        so GNOME Wayland and X11 desktops get the same reliability as KDE.
+        Focus change only; never sends input to clients.
+        """
+        if debounce:
+            now = time.monotonic()
+            if now - getattr(self, "_last_click_time", 0.0) < 0.5:
+                print("[click] debounced", flush=True)
+                return
+            self._last_click_time = now
+
+        # Use the XID actually being screenshotted (_capture_xid). Wine/Proton
+        # often opens an "Untitled window" parent that the WM doesn't track;
+        # the real EVE content is in a child window found by bind_live.
+        xid = getattr(self, "_capture_xid", None) or self.wnck_window.get_xid()
+        name = self.wnck_window.get_name()
+        print(f"[click] activating '{name}' xid=0x{xid:x} (capture={xid != self.wnck_window.get_xid()})", flush=True)
+
+        # Get a real X11 server timestamp for all activation methods.
+        try:
+            _ts = GdkX11.x11_get_server_time(Gdk.get_default_root_window())
+        except Exception:
+            _ts = 0
+
+        # Unminimize first: wmctrl/xdotool exit=1 on minimized windows.
+        try:
+            if self.wnck_window.is_minimized():
+                print("[click] unminimizing first", flush=True)
+                self.wnck_window.unminimize(_ts)
+        except Exception as e:
+            print(f"[click] unminimize error: {e}", flush=True)
+
+        # Map the X11 window if it's currently unmapped (EVE's loading screen
+        # temporarily withdraws the XWayland surface).
+        xlib = _get_xlib()
+        dpy = _xlib_display()
+        if xlib and dpy:
             try:
-                if self.wnck_window.is_minimized():
-                    self.wnck_window.unminimize(0)
-                self.on_activate_callback(self.wnck_window)
+                xlib.XMapWindow.restype = ctypes.c_int
+                xlib.XMapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+                xlib.XMapWindow(ctypes.c_void_p(dpy), ctypes.c_ulong(xid))
+                xlib.XFlush.restype = ctypes.c_int
+                xlib.XFlush(ctypes.c_void_p(dpy))
             except Exception as e:
-                print(f"[hotkey] activate error: {e}")
+                print(f"[click] XMapWindow error: {e}", flush=True)
+
+        has_wmctrl = bool(shutil.which("wmctrl"))
+        has_xdotool = bool(shutil.which("xdotool"))
+
+        # 1) wmctrl: standard _NET_ACTIVE_WINDOW request to the WM
+        _wmctrl_ok = False
+        if has_wmctrl:
+            try:
+                r = subprocess.run(["wmctrl", "-ia", hex(xid)],
+                                   capture_output=True, timeout=2)
+                print(f"[click] wmctrl exit={r.returncode}", flush=True)
+                _wmctrl_ok = (r.returncode == 0)
+            except Exception as e:
+                print(f"[click] wmctrl error: {e}", flush=True)
+        elif "wmctrl" not in self._warned_missing_tools:
+            self._warned_missing_tools.add("wmctrl")
+            print(f"[click] wmctrl not found (optional: {install_hint('focus_tools')})", flush=True)
+
+        # 2) xdotool: often more reliable for XWayland windows
+        _xdotool_ok = False
+        if has_xdotool:
+            try:
+                r = subprocess.run(
+                    ["xdotool", "windowactivate", "--sync", str(xid)],
+                    capture_output=True, timeout=2)
+                print(f"[click] xdotool exit={r.returncode}", flush=True)
+                _xdotool_ok = (r.returncode == 0)
+            except Exception as e:
+                print(f"[click] xdotool error: {e}", flush=True)
+        elif "xdotool" not in self._warned_missing_tools:
+            self._warned_missing_tools.add("xdotool")
+            print(f"[click] xdotool not found (optional: {install_hint('xdotool')})", flush=True)
+
+        if _wmctrl_ok or _xdotool_ok:
+            return
+
+        # 2b) PID sibling fallback: find another window from the same Wine/Proton
+        # process that the WM manages in _NET_CLIENT_LIST.
+        if has_wmctrl and not _wmctrl_ok:
+            try:
+                target_pid = self.wnck_window.get_pid()
+                if target_pid:
+                    for sibling in Wnck.Screen.get_default().get_windows():
+                        s_xid = sibling.get_xid()
+                        if s_xid == xid or sibling.get_pid() != target_pid:
+                            continue
+                        s_name = sibling.get_name()
+                        print(f"[click] trying PID sibling 0x{s_xid:x} '{s_name}'", flush=True)
+                        r2 = subprocess.run(["wmctrl", "-ia", hex(s_xid)],
+                                            capture_output=True, timeout=2)
+                        print(f"[click] sibling wmctrl exit={r2.returncode}", flush=True)
+                        if r2.returncode == 0:
+                            return
+            except Exception as e:
+                print(f"[click] sibling search: {e}", flush=True)
+
+        # 3) Direct Xlib _NET_ACTIVE_WINDOW + XSetInputFocus + WM_TAKE_FOCUS
+        ok = _net_activate_window(xid, _ts)
+        print(f"[click] _net_activate_window={ok}", flush=True)
+
+        # 4) Wnck fallback
+        try:
+            if self.wnck_window.is_minimized():
+                self.wnck_window.unminimize(_ts)
+            if _ts:
+                self.wnck_window.activate(_ts)
+            else:
+                self.on_activate_callback(self.wnck_window)
+        except Exception as e:
+            print(f"[click] Wnck error: {e}", flush=True)
 
     def __init__(self, wnck_window, config, on_activate_callback):
         super().__init__()
@@ -142,6 +249,7 @@ class ThumbnailWindow(Gtk.Window):
         self.update_id = None
         self._root_xid = None
         self._capture_xid = None
+        self._last_click_time = 0.0
         self._target_w, self._target_h = self.original_size
 
         # Layer-shell mode: display via a Wayland OVERLAY subprocess.
@@ -268,127 +376,8 @@ class ThumbnailWindow(Gtk.Window):
         # Position/size are sent after subprocess starts; the actual show() call
         # comes later from _add_thumb() via show_all().
         if self._use_ls:
-            import time as _time_mod
-            _last_click_time = [0.0]
-
             def _click():
-                # Secondary debounce in the main process: in case the subprocess
-                # debounce is bypassed (e.g. two subprocesses both firing CLICK),
-                # reject calls arriving within 500 ms of the last activation.
-                now = _time_mod.monotonic()
-                if now - _last_click_time[0] < 0.5:
-                    print(f"[click] debounced", flush=True)
-                    return
-                _last_click_time[0] = now
-                # Use the XID actually being screenshotted (_capture_xid).  Wine/
-                # Proton often opens an "Untitled window" parent that KWin doesn't
-                # track; the real EVE content is in a child window found by
-                # bind_live.  Activating the capture XID targets the visible surface.
-                xid = getattr(self, "_capture_xid", None) or self.wnck_window.get_xid()
-                name = self.wnck_window.get_name()
-                print(f"[click] activating '{name}' xid=0x{xid:x} (capture={xid!=self.wnck_window.get_xid()})", flush=True)
-
-                # Get a real X11 server timestamp — use for all activation methods.
-                try:
-                    _ts = GdkX11.x11_get_server_time(Gdk.get_default_root_window())
-                except Exception:
-                    _ts = 0
-
-                # Unminimize first — wmctrl/xdotool exit=1 on minimized windows.
-                try:
-                    if self.wnck_window.is_minimized():
-                        print(f"[click] unminimizing first", flush=True)
-                        self.wnck_window.unminimize(_ts)
-                except Exception as e:
-                    print(f"[click] unminimize error: {e}", flush=True)
-
-                # Map the X11 window if it's currently unmapped (EVE's loading
-                # screen temporarily withdraws the XWayland surface). We must do
-                # this BEFORE wmctrl/xdotool so they get a mapped window.
-                xlib = _get_xlib()
-                dpy  = _xlib_display()
-                if xlib and dpy:
-                    try:
-                        xlib.XMapWindow.restype  = ctypes.c_int
-                        xlib.XMapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-                        xlib.XMapWindow(ctypes.c_void_p(dpy), ctypes.c_ulong(xid))
-                        xlib.XFlush.restype = ctypes.c_int
-                        xlib.XFlush(ctypes.c_void_p(dpy))
-                        print(f"[click] XMapWindow called", flush=True)
-                    except Exception as e:
-                        print(f"[click] XMapWindow error: {e}", flush=True)
-
-                import subprocess as _sp
-                # 1) wmctrl — plain activation request to KWin
-                _wmctrl_ok = False
-                try:
-                    r = _sp.run(["wmctrl", "-ia", hex(xid)],
-                                capture_output=True, timeout=2)
-                    print(f"[click] wmctrl exit={r.returncode}", flush=True)
-                    _wmctrl_ok = (r.returncode == 0)
-                except FileNotFoundError:
-                    print("[click] wmctrl not found", flush=True)
-                except Exception as e:
-                    print(f"[click] wmctrl error: {e}", flush=True)
-
-                # 2) xdotool — often more reliable for XWayland windows
-                #    (sudo dnf install xdotool / sudo apt install xdotool)
-                _xdotool_ok = False
-                try:
-                    r = _sp.run(
-                        ["xdotool", "windowactivate", "--sync", str(xid)],
-                        capture_output=True, timeout=2)
-                    print(f"[click] xdotool exit={r.returncode}", flush=True)
-                    _xdotool_ok = (r.returncode == 0)
-                except FileNotFoundError:
-                    print("[click] xdotool not found (dnf install xdotool)", flush=True)
-                except Exception as e:
-                    print(f"[click] xdotool error: {e}", flush=True)
-
-                if _wmctrl_ok or _xdotool_ok:
-                    return
-
-                # 2b) PID fallback: search for a sibling window from the same
-                # process that KWin DOES manage (_NET_CLIENT_LIST).  Wine/Proton
-                # at character-selection creates an "Untitled window" that KWin
-                # doesn't track; another window from the same PID is the one
-                # KWin can activate.
-                if not _wmctrl_ok:
-                    try:
-                        target_pid = self.wnck_window.get_pid()
-                        if target_pid:
-                            for sibling in Wnck.Screen.get_default().get_windows():
-                                s_xid = sibling.get_xid()
-                                if s_xid == xid or sibling.get_pid() != target_pid:
-                                    continue
-                                s_name = sibling.get_name()
-                                print(f"[click] trying PID sibling 0x{s_xid:x} '{s_name}'", flush=True)
-                                r2 = _sp.run(["wmctrl", "-ia", hex(s_xid)],
-                                             capture_output=True, timeout=2)
-                                print(f"[click] sibling wmctrl exit={r2.returncode}", flush=True)
-                                if r2.returncode == 0:
-                                    _wmctrl_ok = True
-                                    break
-                    except Exception as e:
-                        print(f"[click] sibling search: {e}", flush=True)
-
-                if _wmctrl_ok:
-                    return
-
-                # 3) Direct Xlib _NET_ACTIVE_WINDOW + XSetInputFocus
-                ok = _net_activate_window(xid, _ts)
-                print(f"[click] _net_activate_window={ok}", flush=True)
-                # 4) Wnck fallback
-                try:
-                    print(f"[click] Wnck activate ts={_ts}", flush=True)
-                    if self.wnck_window.is_minimized():
-                        self.wnck_window.unminimize(_ts)
-                    self.wnck_window.activate(_ts)
-                except Exception as e:
-                    print(f"[click] Wnck error: {e}", flush=True)
-
-            # Expose the full activation cascade for hotkey-driven switching.
-            self._click_action = _click
+                self.activate_client(debounce=True)
 
             def _ctrl_click():
                 try:
@@ -791,12 +780,7 @@ class ThumbnailWindow(Gtk.Window):
     def _on_button_release(self, _w, event):
         if event.button == 1:
             if not self._dragging:
-                try:
-                    if self.wnck_window.is_minimized():
-                        self.wnck_window.unminimize(Gtk.get_current_event_time())
-                    self.on_activate_callback(self.wnck_window)
-                except Exception:
-                    pass
+                self.activate_client(debounce=True)
             self._press_pos = None
             self._dragging = False
             return True

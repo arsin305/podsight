@@ -66,13 +66,12 @@ class HotkeyManager:
         self.app = app
         self.active = False
         self._err = [False]
-        self._handler_ref = None       # GC guard for the error handler
         self._keymap = {}              # keycode -> action tuple
         self._last_fire = 0.0          # debounce for key auto-repeat
 
         path = ctypes.util.find_library("X11")
         if not path:
-            print("[podsight] hotkeys: libX11 not found — hotkeys disabled.")
+            print("[podsight] hotkeys: libX11 not found, hotkeys disabled.")
             return
         x = self._x = ctypes.CDLL(path)
         x.XOpenDisplay.restype = ctypes.c_void_p
@@ -95,17 +94,15 @@ class HotkeyManager:
 
         self._dpy = x.XOpenDisplay(None)
         if not self._dpy:
-            print("[podsight] hotkeys: cannot open X display — hotkeys disabled.")
+            print("[podsight] hotkeys: cannot open X display, hotkeys disabled.")
             return
 
-        # Non-fatal error handler: a colliding grab raises BadAccess; we flag
-        # it and report which combo lost, instead of crashing.
-        @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+        # Register on the shared Display*-keyed error dispatcher so a colliding
+        # grab (BadAccess) flags this manager without overwriting capture's
+        # XSetErrorHandler hook.
         def _on_err(_d, _e):
             self._err[0] = True
-            return 0
-        self._handler_ref = _on_err
-        x.XSetErrorHandler(_on_err)
+        platform.register_x_error_handler(self._dpy, _on_err)
 
         self._root = x.XDefaultRootWindow(self._dpy)
 
@@ -129,13 +126,13 @@ class HotkeyManager:
             x.XSync(self._dpy, 0)
             if self._err[0]:
                 print(f"[podsight] hotkeys: {label} is grabbed by another app "
-                      f"(KDE shortcut?) — that combo won't work.")
+                      f"(desktop shortcut?); that combo won't work.")
             else:
                 self._keymap[keycode] = action
                 grabbed += 1
 
         if not self._keymap:
-            print("[podsight] hotkeys: no keys could be grabbed — disabled.")
+            print("[podsight] hotkeys: no keys could be grabbed, disabled.")
             return
 
         # Wake on X events via the connection's file descriptor.
@@ -183,4 +180,5 @@ class HotkeyManager:
             self._x.XSync(self._dpy, 0)
         except Exception:
             pass
+        platform.unregister_x_error_handler(self._dpy)
         self.active = False

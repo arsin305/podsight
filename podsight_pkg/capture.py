@@ -119,7 +119,6 @@ _x11 = None
 _xcomp = None
 _xrender = None
 _err_flag = [False]          # set by the X error handler during a grab
-_error_handler_ref = None    # keep the CFUNCTYPE object alive (GC guard)
 
 
 def _load(name):
@@ -129,13 +128,13 @@ def _load(name):
 
 def _init():
     """Open our own display connection and bind the extensions. Runs once."""
-    global AVAILABLE, _dpy, _x11, _xcomp, _xrender, _error_handler_ref
+    global AVAILABLE, _dpy, _x11, _xcomp, _xrender
 
     _x11 = _load("X11")
     _xcomp = _load("Xcomposite")
     _xrender = _load("Xrender")
     if not (_x11 and _xcomp and _xrender):
-        print("[podsight] XComposite/XRender libraries not found — using legacy capture.")
+        print("[podsight] XComposite/XRender libraries not found: using legacy capture.")
         return
 
     x = _x11
@@ -192,24 +191,22 @@ def _init():
 
     _dpy = x.XOpenDisplay(None)
     if not _dpy:
-        print("[podsight] capture: could not open X display — using legacy capture.")
+        print("[podsight] capture: could not open X display, using legacy capture.")
         return
 
-    # Non-fatal error handler: a window can vanish between our request and
-    # the server processing it (BadWindow/BadDrawable). Flag it, never crash.
-    @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+    # Register on the shared Display*-keyed error dispatcher so a vanished
+    # window mid-frame (BadWindow/BadDrawable) flags this capture cleanly
+    # without colliding with other modules' XSetErrorHandler hooks.
     def _on_x_error(_d, _e):
         _err_flag[0] = True
-        return 0
-    _error_handler_ref = _on_x_error   # prevent garbage collection
-    x.XSetErrorHandler(_on_x_error)
+    platform.register_x_error_handler(_dpy, _on_x_error)
 
     eb, rb = ctypes.c_int(), ctypes.c_int()
     if not c.XCompositeQueryExtension(_dpy, ctypes.byref(eb), ctypes.byref(rb)):
-        print("[podsight] XComposite extension missing — using legacy capture.")
+        print("[podsight] XComposite extension missing: using legacy capture.")
         return
     if not r.XRenderQueryExtension(_dpy, ctypes.byref(eb), ctypes.byref(rb)):
-        print("[podsight] XRender extension missing — using legacy capture.")
+        print("[podsight] XRender extension missing: using legacy capture.")
         return
 
     AVAILABLE = True
