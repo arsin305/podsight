@@ -2,12 +2,14 @@
 
 Live thumbnail previews for multiboxing EVE Online on Linux (formerly *EVE-O Preview for Linux*). Inspired by [EVE-O Preview](https://github.com/Phrynohyas/eve-o-preview) for Windows, written in Python with GTK3 and `libwnck`. Works on X11 and on Wayland via XWayland, with optional `gtk-layer-shell` overlays on compositors that support it.
 
+[![CI](https://github.com/arsin305/podsight/actions/workflows/ci.yml/badge.svg)](https://github.com/arsin305/podsight/actions/workflows/ci.yml)
 ![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 ![Platform: Linux](https://img.shields.io/badge/platform-Linux-orange.svg)
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/U7U31XQGE8)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/U7U31XQGE8)
 
 [![Watch the demo](https://img.youtube.com/vi/tEMvtQaRbco/maxresdefault.jpg)](https://www.youtube.com/watch?v=tEMvtQaRbco)
+*Click the image to [watch the walkthrough on YouTube](https://www.youtube.com/watch?v=tEMvtQaRbco).*
 
 ## What it does
 
@@ -21,15 +23,22 @@ Live thumbnail previews for multiboxing EVE Online on Linux (formerly *EVE-O Pre
 
 ## Screenshots
 
-| | |
+| Active client border highlight | Dual-client management window |
 |---|---|
-| Active client border highlight | ![Active border](screenshots/dual-client-active-screen-border.png) |
-| Dual-client management window | ![Dual client](screenshots/dual-client.png) |
-| Single client preview | ![Single client](screenshots/single-client.png) |
-| Session and backend status | ![Client monitor](screenshots/client-monitor.png) |
-| Display settings | ![Display settings](screenshots/settings.png) |
-| Behavior settings | ![Behavior settings](screenshots/behavior.png) |
-| System tray menu | ![Tray menu](screenshots/tray.png) |
+| ![Active border](screenshots/dual-client-active-screen-border.png) | ![Dual client](screenshots/dual-client.png) |
+
+<details>
+<summary>More screenshots (settings, tray, single client)</summary>
+
+| Display settings | Behavior settings |
+|---|---|
+| ![Display settings](screenshots/settings.png) | ![Behavior settings](screenshots/behavior.png) |
+
+| Single client preview | Session status & system tray |
+|---|---|
+| ![Single client](screenshots/single-client.png) | ![Client monitor](screenshots/client-monitor.png)<br>![Tray menu](screenshots/tray.png) |
+
+</details>
 
 ## Requirements
 
