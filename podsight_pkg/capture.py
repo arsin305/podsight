@@ -16,6 +16,7 @@ All functions run on the GLib main loop thread; the module keeps its own
 X display connection with a non-fatal error handler so a vanished window
 mid-frame cannot kill the process.
 """
+from collections import OrderedDict
 import ctypes
 import ctypes.util
 
@@ -216,15 +217,44 @@ def _init():
 # ---------------------------------------------------------------------------
 # Per-XID state caches
 # ---------------------------------------------------------------------------
+_DST_CACHE_MAX = 4           # normal + hover-zoomed sizes with headroom
 _redirected = set()          # XIDs we have redirected
 _fmt_cache = {}              # xid -> XRenderPictFormat* for its visual
-_dst_cache = {}              # (dst_w, dst_h) -> (dest Pixmap, dest Picture)
+_dst_cache = OrderedDict()   # (dst_w, dst_h) -> (dest Pixmap, dest Picture)
 
 
-def _forget(xid):
-    """Drop cached state for a window that failed (likely destroyed)."""
+def forget(xid):
+    """Drop cached per-window state (call when a window closes or fails)."""
+    if not xid:
+        return
     _redirected.discard(xid)
     _fmt_cache.pop(xid, None)
+
+
+_forget = forget
+
+
+def _free_dst_entry(pm, pic):
+    """Free server-side XRender picture and X11 pixmap for an evicted cache slot."""
+    if not _dpy:
+        return
+    if pic and _xrender:
+        try:
+            _xrender.XRenderFreePicture(_dpy, pic)
+        except Exception:
+            pass
+    if pm and _x11:
+        try:
+            _x11.XFreePixmap(_dpy, pm)
+        except Exception:
+            pass
+
+
+def clear_dst_cache():
+    """Free and clear all cached destination pixmaps and pictures."""
+    while _dst_cache:
+        _, (pm, pic) = _dst_cache.popitem(last=False)
+        _free_dst_entry(pm, pic)
 
 
 def _get_dst(dst_w, dst_h):
@@ -232,7 +262,11 @@ def _get_dst(dst_w, dst_h):
     key = (dst_w, dst_h)
     hit = _dst_cache.get(key)
     if hit:
+        _dst_cache.move_to_end(key)
         return hit
+    while len(_dst_cache) >= _DST_CACHE_MAX:
+        _, (old_pm, old_pic) = _dst_cache.popitem(last=False)
+        _free_dst_entry(old_pm, old_pic)
     root = _x11.XDefaultRootWindow(_dpy)
     pm = _x11.XCreatePixmap(_dpy, root, dst_w, dst_h, 24)
     fmt = _xrender.XRenderFindStandardFormat(_dpy, 1)  # PictStandardRGB24

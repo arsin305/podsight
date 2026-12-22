@@ -94,9 +94,11 @@ class ThumbnailWindow(Gtk.Window):
         if self._use_ls:
             return (self._ls_x, self._ls_y)
         try:
+            if not self.get_mapped():
+                return (self._ls_x, self._ls_y)
             return self.get_position()
         except Exception:
-            return (0, 0)
+            return (self._ls_x, self._ls_y)
 
     def set_hotkey_label(self, text):
         """Show/refresh the bottom hotkey bar ('' hides). Called by the app
@@ -251,6 +253,15 @@ class ThumbnailWindow(Gtk.Window):
         self._capture_xid = None
         self._last_click_time = 0.0
         self._target_w, self._target_h = self.original_size
+        self._hidden = False
+        self._destroyed = False
+        self._ls_save_timer = None
+        self._ls_leave_timer = None
+        self._title_poll_id = None
+        self._name_changed_hid = None
+        self._fallback_icon_key = None
+        self._fallback_icon_pb = None
+        self._showing_fallback_key = None
 
         # Layer-shell mode: display via a Wayland OVERLAY subprocess.
         # This guarantees thumbnails appear above every fullscreen/fixed-window
@@ -282,9 +293,13 @@ class ThumbnailWindow(Gtk.Window):
         if visual:
             self.set_visual(visual)
 
-        # Create a frame for the border effect
+        # Create a frame for the border effect with a single reusable CSS provider
         self.border_frame = Gtk.Frame()
         self.border_frame.set_shadow_type(Gtk.ShadowType.NONE)
+        self._border_css = Gtk.CssProvider()
+        self.border_frame.get_style_context().add_provider(
+            self._border_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
         self.add(self.border_frame)
         
         self.overlay = Gtk.Overlay()
@@ -385,15 +400,12 @@ class ThumbnailWindow(Gtk.Window):
                 except Exception:
                     pass
 
-            # Zoom debounce state — shared across _enter/_leave closures.
-            _leave_timer = [None]
-
             def _enter():
                 if not self.config.settings.get("zoom_on_hover", True):
                     return
-                if _leave_timer[0]:
-                    GLib.source_remove(_leave_timer[0])
-                    _leave_timer[0] = None
+                if self._ls_leave_timer:
+                    GLib.source_remove(self._ls_leave_timer)
+                    self._ls_leave_timer = None
                 if not self.is_hovering:
                     self.is_hovering = True
                     z = self.config.settings.get("zoom_factor", 1.25)
@@ -407,16 +419,18 @@ class ThumbnailWindow(Gtk.Window):
             def _leave():
                 if not self.config.settings.get("zoom_on_hover", True):
                     return
-                if _leave_timer[0]:
-                    GLib.source_remove(_leave_timer[0])
+                if self._ls_leave_timer:
+                    GLib.source_remove(self._ls_leave_timer)
+                    self._ls_leave_timer = None
                 def _do_leave():
-                    _leave_timer[0] = None
+                    self._ls_leave_timer = None
                     if self.is_hovering:
                         self.is_hovering = False
                         self._target_w, self._target_h = self.original_size
                         if self._ls:
                             self._ls.set_size(*self.original_size)
-                _leave_timer[0] = GLib.timeout_add(80, _do_leave)
+                    return False
+                self._ls_leave_timer = GLib.timeout_add(80, _do_leave)
 
             self._ls = _LayerShellDisplay(
                 self._ls_x, self._ls_y,
@@ -425,7 +439,6 @@ class ThumbnailWindow(Gtk.Window):
                 _enter, _leave,
                 mclick_cb=self.toggle_pin, dragend_cb=self._on_ls_dragend,
             )
-            self._ls_save_timer = None
 
             def _send_title():
                 if not self._ls or not self.config.settings.get("show_overlay", True):
@@ -446,22 +459,37 @@ class ThumbnailWindow(Gtk.Window):
                 self._ls.set_pinned(True)
             self.apply_snap_settings()
             # Update label whenever EVE finishes loading the character.
-            self.wnck_window.connect("name-changed", lambda *_: _send_title())
+            self._name_changed_hid = self.wnck_window.connect(
+                "name-changed", lambda *_: _send_title()
+            )
             # Fallback poll: EVE may update its title AFTER name-changed fires
             # (or not fire it at all on some Wine versions). Retry for 60s.
             _poll_count = [0]
             def _poll_title():
+                if self._destroyed or not self._ls:
+                    self._title_poll_id = None
+                    return False
                 _poll_count[0] += 1
                 _send_title()
-                return _poll_count[0] < 20  # stop after 20 * 3s = 60s
-            GLib.timeout_add(3000, _poll_title)
+                if _poll_count[0] >= 20:
+                    self._title_poll_id = None
+                    return False
+                return True  # stop after 20 * 3s = 60s
+            self._title_poll_id = GLib.timeout_add(3000, _poll_title)
 
     # ------------------------------------------------------------------
     # Layer-shell delegation — override GTK.Window methods so callers
     # in EVEOPreview don't need to know which display mode is active.
     # ------------------------------------------------------------------
 
+    def helper_pid(self):
+        """Return the PID of this thumbnail's layer-shell helper, or None."""
+        if self._use_ls and self._ls:
+            return self._ls.pid
+        return None
+
     def show(self):
+        self._hidden = False
         if self._use_ls:
             if self._ls:
                 self._ls.show()
@@ -469,6 +497,7 @@ class ThumbnailWindow(Gtk.Window):
             super().show()
 
     def show_all(self):
+        self._hidden = False
         if self._use_ls:
             if self._ls:
                 self._ls.show()
@@ -476,6 +505,11 @@ class ThumbnailWindow(Gtk.Window):
             super().show_all()
 
     def hide(self):
+        self._hidden = True
+        self._cancel_timer("_ls_leave_timer")
+        if self.is_hovering:
+            self.is_hovering = False
+            self.resize(*self.original_size)
         if self._use_ls:
             if self._ls:
                 self._ls.hide()
@@ -491,11 +525,26 @@ class ThumbnailWindow(Gtk.Window):
             super().move(x, y)
 
     def resize(self, w, h):
+        w, h = int(w), int(h)
+        if (w, h) != (self._target_w, self._target_h):
+            self._showing_fallback_key = None
         self._target_w, self._target_h = w, h
         if self._use_ls:
             if self._ls:
                 self._ls.set_size(w, h)
         else:
+            # GTK3 clamps Gtk.Window.resize() to the child's current minimum
+            # size request. Rescale the displayed pixbuf to (w, h) first so
+            # shrinking after hover-zoom or Settings changes actually shrinks
+            # the window instead of leaving empty grey margins.
+            try:
+                pb = self.image.get_pixbuf()
+                if pb and (pb.get_width() != w or pb.get_height() != h):
+                    scaled = pb.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR)
+                    if scaled:
+                        self.image.set_from_pixbuf(scaled)
+            except Exception:
+                pass
             super().resize(w, h)
 
     def set_keep_above(self, above):
@@ -503,26 +552,71 @@ class ThumbnailWindow(Gtk.Window):
             super().set_keep_above(above)
         # Layer-shell OVERLAY is unconditionally above everything; no-op here.
 
-    def destroy(self):
-        if self._use_ls:
-            # Save position before destroying subprocess
+    def _cancel_timer(self, attr):
+        tid = getattr(self, attr, None)
+        if tid:
             try:
-                name = self.wnck_window.get_name()
-                cfg = self.config.settings.setdefault("thumbnail_positions", {})
-                cfg[name] = [self._ls_x, self._ls_y]
-                self.config.save()
+                GLib.source_remove(tid)
             except Exception:
                 pass
-            if self._ls:
+            setattr(self, attr, None)
+
+    def _cleanup_resources(self):
+        """Release timers, signals, capture cache entries, stats, and helper."""
+        if self._destroyed:
+            return
+        self._destroyed = True
+
+        # Save final position before tearing down display/window state
+        try:
+            name = self.wnck_window.get_name()
+            if name:
+                if self._use_ls:
+                    pos = [self._ls_x, self._ls_y]
+                else:
+                    x, y = self.get_position()
+                    pos = [x, y]
+                cfg = self.config.settings.setdefault("thumbnail_positions", {})
+                cfg[name] = pos
+                self.config.save()
+        except Exception:
+            pass
+
+        self._cancel_timer("update_id")
+        self._cancel_timer("_ls_save_timer")
+        self._cancel_timer("_ls_leave_timer")
+        self._cancel_timer("_title_poll_id")
+
+        if self._name_changed_hid:
+            try:
+                self.wnck_window.disconnect(self._name_changed_hid)
+            except Exception:
+                pass
+            self._name_changed_hid = None
+
+        if self._ls:
+            try:
                 self._ls.destroy()
-            if self.update_id:
-                try:
-                    GLib.source_remove(self.update_id)
-                except Exception:
-                    pass
-                self.update_id = None
-        else:
-            super().destroy()
+            except Exception:
+                pass
+            self._ls = None
+
+        if self._root_xid:
+            capture.forget(self._root_xid)
+        if self._capture_xid and self._capture_xid != self._root_xid:
+            capture.forget(self._capture_xid)
+
+        self.live_window = None
+        self._fallback_icon_pb = None
+        self._fallback_icon_key = None
+        self._showing_fallback_key = None
+
+        if STATS:
+            STATS.unregister(self)
+
+    def destroy(self):
+        self._cleanup_resources()
+        super().destroy()
 
     def _on_ls_pos(self, x, y):
         """Called when the layer-shell subprocess reports a drag-move."""
@@ -617,19 +711,23 @@ class ThumbnailWindow(Gtk.Window):
         # NOTE: tick takes *_args because GLib.Source.set_callback passes
         # user_data as an extra positional argument to the callback.
         def tick(*_args):
-            if not self.live_window:
+            if not self.live_window or self._destroyed:
+                self.update_id = None
                 if STATS:
                     STATS.unregister(self)
                 return False
+            if self._hidden:
+                return True
             # Re-assert window stacking every ~2 s (every 20 ticks at 10 fps).
-            _raise_counter[0] += 1
-            if _raise_counter[0] >= 20:
-                _raise_counter[0] = 0
-                if self._always_on_top:
-                    self.set_keep_above(True)
-                    gdk_win = self.get_window()
-                    if gdk_win:
-                        gdk_win.raise_()
+            if not self._use_ls:
+                _raise_counter[0] += 1
+                if _raise_counter[0] >= 20:
+                    _raise_counter[0] = 0
+                    if self._always_on_top:
+                        self.set_keep_above(True)
+                        gdk_win = self.get_window()
+                        if gdk_win:
+                            gdk_win.raise_()
             try:
                 if self.wnck_window.is_minimized():
                     self._set_icon_fallback()
@@ -666,6 +764,7 @@ class ThumbnailWindow(Gtk.Window):
                 if DEBUG_CAPTURE:
                     print(f" → pixbuf={'ok' if pb else 'None'}")
                 if pb:
+                    self._showing_fallback_key = None
                     if self._use_ls and self._ls:
                         self._ls.send_frame(pb)
                     else:
@@ -699,16 +798,29 @@ class ThumbnailWindow(Gtk.Window):
 
     def _set_icon_fallback(self):
         try:
-            pixbuf = self.wnck_window.get_icon()
-            if pixbuf:
-                scaled = pixbuf.scale_simple(self._target_w, self._target_h, GdkPixbuf.InterpType.BILINEAR)
-                self.image.set_from_pixbuf(scaled)
+            key = (self._target_w, self._target_h)
+            if self._showing_fallback_key == key:
+                return
+            if self._fallback_icon_key != key or self._fallback_icon_pb is None:
+                pixbuf = self.wnck_window.get_icon()
+                if not pixbuf:
+                    return
+                self._fallback_icon_pb = pixbuf.scale_simple(
+                    self._target_w, self._target_h, GdkPixbuf.InterpType.BILINEAR
+                )
+                self._fallback_icon_key = key
+            if self._fallback_icon_pb is None:
+                return
+            if self._use_ls and self._ls:
+                self._ls.send_frame(self._fallback_icon_pb)
+            else:
+                self.image.set_from_pixbuf(self._fallback_icon_pb)
+            self._showing_fallback_key = key
         except Exception:
             pass
 
     def _update_border_style(self):
-        """Update the border color based on active state"""
-        css = Gtk.CssProvider()
+        """Update the border color based on active state (reusing one CssProvider)."""
         if self.is_active:
             border_color = self.config.settings.get("active_border_color", "#00FF00")
             css_data = f"""
@@ -730,8 +842,7 @@ class ThumbnailWindow(Gtk.Window):
                 background-color: transparent;
             }
             """
-        css.load_from_data(css_data)
-        self.border_frame.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self._border_css.load_from_data(css_data)
 
     def set_active_state(self, is_active):
         """Set whether this thumbnail represents the active window"""
@@ -802,19 +913,4 @@ class ThumbnailWindow(Gtk.Window):
             self.resize(*self.original_size)
 
     def _on_destroy(self, *_):
-        if not self._use_ls:
-            # Layer-shell mode saves position in destroy() and _on_ls_pos().
-            try:
-                x, y = self.get_position()
-                name = self.wnck_window.get_name()
-                cfg = self.config.settings.setdefault("thumbnail_positions", {})
-                cfg[name] = [x, y]
-                self.config.save()
-            except Exception:
-                pass
-        if self.update_id:
-            try:
-                GLib.source_remove(self.update_id)
-            except Exception:
-                pass
-            self.update_id = None
+        self._cleanup_resources()

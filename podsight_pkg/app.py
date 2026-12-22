@@ -2,6 +2,7 @@
 import os, time
 from . import platform  # noqa: F401 — env/gi setup must run first
 from .platform import SELF_PID, SCRIPT_BASENAME, _WAYLAND_SESSION, _LAYER_SHELL_AVAILABLE
+from . import capture
 from .config import Config
 from .thumbnail import ThumbnailWindow
 from .settings_dialog import SettingsDialog
@@ -84,7 +85,8 @@ class EVEOPreview(Gtk.Window):
         self.config = Config()
         self.thumbnails = {}
         self.client_rows = {}        # xid → Gtk.ListBoxRow in the management window
-        self._pending_watches = {}   # xid → handler_id for name-changed watchers
+        self._row_name_watches = {}  # xid → (wnck_window, handler_id)
+        self._pending_watches = {}   # xid → (wnck_window, handler_id) for name-changed watchers
         self.screen = Wnck.Screen.get_default()
         self.screen.force_update()
 
@@ -115,6 +117,7 @@ class EVEOPreview(Gtk.Window):
         layouts_btn.set_image(Gtk.Image.new_from_icon_name(
             "view-grid-symbolic", Gtk.IconSize.BUTTON))
         layouts_btn.set_tooltip_text("Layouts")
+        self._layouts_btn = layouts_btn
         self._layouts_popover = Gtk.Popover()
         layouts_btn.set_popover(self._layouts_popover)
         self._layouts_popover.connect("show", lambda *_: self._rebuild_layouts_popover())
@@ -169,6 +172,43 @@ class EVEOPreview(Gtk.Window):
         
         vbox.pack_start(status_box, False, False, 0)
 
+        # Inline reminder shown after a user moves a preview thumbnail
+        self._layout_dirty = False
+        self._suppress_move_prompt_until = 0.0
+        self._layout_hint_revealer = Gtk.Revealer()
+        self._layout_hint_revealer.set_transition_type(
+            Gtk.RevealerTransitionType.SLIDE_DOWN
+        )
+        hint_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        hint_box.get_style_context().add_class("layout-hint")
+        hint_box.set_margin_start(12)
+        hint_box.set_margin_end(12)
+        hint_box.set_margin_bottom(8)
+
+        hint_label = Gtk.Label(
+            label="Preview moved. Save layout to keep these positions on launch."
+        )
+        hint_label.set_halign(Gtk.Align.START)
+        hint_label.set_line_wrap(True)
+        hint_box.pack_start(hint_label, True, True, 0)
+
+        hint_save_btn = Gtk.Button(label="Save layout")
+        hint_save_btn.get_style_context().add_class("suggested-action")
+        hint_save_btn.connect("clicked", self._on_layout_hint_save)
+        hint_box.pack_start(hint_save_btn, False, False, 0)
+
+        hint_close_btn = Gtk.Button.new_from_icon_name(
+            "window-close-symbolic", Gtk.IconSize.BUTTON
+        )
+        hint_close_btn.set_relief(Gtk.ReliefStyle.NONE)
+        hint_close_btn.set_tooltip_text("Dismiss")
+        hint_close_btn.connect("clicked", lambda *_: self._set_layout_dirty(False))
+        hint_box.pack_start(hint_close_btn, False, False, 0)
+
+        self._layout_hint_revealer.add(hint_box)
+        self._layout_hint_revealer.set_reveal_child(False)
+        vbox.pack_start(self._layout_hint_revealer, False, False, 0)
+
         # Client list with frame
         frame = Gtk.Frame()
         frame.set_margin_start(12)
@@ -209,6 +249,11 @@ class EVEOPreview(Gtk.Window):
         }
         .client-name {
             font-weight: bold;
+        }
+        .layout-hint {
+            padding: 6px 10px;
+            border-radius: 4px;
+            background: rgba(125, 211, 252, 0.14);
         }
         """
         css_provider.load_from_data(css)
@@ -274,11 +319,18 @@ class EVEOPreview(Gtk.Window):
         thumb.bind_live(xid, self.config.settings["thumbnail_width"], self.config.settings["thumbnail_height"])
 
         name = window.get_name()
-        pos = self.config.settings.get("thumbnail_positions", {}).get(name)
-        if pos:
-            thumb.move(int(pos[0]), int(pos[1]))
+        saved_pos = self.config.settings.get("thumbnail_positions", {}).get(name)
+        layout_pos = None if (thumb.pinned and saved_pos) else self._next_default_layout_pos(exclude=thumb)
+        if layout_pos is not None:
+            thumb.move(layout_pos[0], layout_pos[1])
+            layout_name, _ = self._default_layout_entry()
+            print(f"[layout] placed '{name}' from default layout '{layout_name}' at {layout_pos}", flush=True)
+        elif saved_pos:
+            thumb.move(int(saved_pos[0]), int(saved_pos[1]))
         else:
             self._place_thumb(thumb)
+        # Suppress move-reminder briefly while the WM settles initial placement.
+        self._suppress_move_prompt_until = time.monotonic() + 1.5
         # show_all() after positioning so the layer-shell subprocess receives POS
         # before the first frame, preventing a visible jump from (0,0).
         thumb.show_all()
@@ -319,7 +371,8 @@ class EVEOPreview(Gtk.Window):
             if " - " in raw:
                 display = raw.split(" - ", 1)[1].split("[")[0].strip()
             label.set_text(display)
-        window.connect("name-changed", _refresh_row_label)
+        hid = window.connect("name-changed", _refresh_row_label)
+        self._row_name_watches[xid] = (window, hid)
         _refresh_row_label()
 
         self._update_status()
@@ -336,6 +389,48 @@ class EVEOPreview(Gtk.Window):
         return rects
 
     # -- layouts --------------------------------------------------------------
+    def _default_layout_entry(self):
+        """Return (name, positions) for the first saved layout, or (None, None)."""
+        layouts = self.config.settings.get("layouts", {})
+        if not layouts:
+            return None, None
+        name = next(iter(layouts))
+        positions = layouts.get(name) or []
+        return name, positions
+
+    def _next_default_layout_pos(self, exclude=None):
+        """Return the first unoccupied (x, y) slot from the first saved layout."""
+        _name, positions = self._default_layout_entry()
+        if not positions:
+            return None
+        occupied = set()
+        for t in self.thumbnails.values():
+            if t is exclude:
+                continue
+            x, y = t.get_screen_pos()
+            occupied.add((int(x), int(y)))
+        for pos in positions:
+            if not isinstance(pos, (list, tuple)) or len(pos) < 2:
+                continue
+            slot = (int(pos[0]), int(pos[1]))
+            if not any(abs(ox - slot[0]) <= 8 and abs(oy - slot[1]) <= 8
+                       for (ox, oy) in occupied):
+                return slot
+        return None
+
+    def _set_layout_dirty(self, dirty):
+        self._layout_dirty = bool(dirty)
+        revealer = getattr(self, "_layout_hint_revealer", None)
+        if revealer is not None:
+            revealer.set_reveal_child(self._layout_dirty)
+
+    def _on_layout_hint_save(self, *_args):
+        btn = getattr(self, "_layouts_btn", None)
+        if btn is not None:
+            btn.set_active(True)
+        else:
+            self._layouts_popover.popup()
+
     def _rebuild_layouts_popover(self):
         for child in self._layouts_popover.get_children():
             self._layouts_popover.remove(child)
@@ -344,10 +439,12 @@ class EVEOPreview(Gtk.Window):
         box.set_margin_start(10); box.set_margin_end(10)
 
         layouts = self.config.settings.get("layouts", {})
+        default_name, _ = self._default_layout_entry()
         if layouts:
-            for name in sorted(layouts):
+            for i, name in enumerate(layouts):
                 row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                apply_btn = Gtk.Button(label=name)
+                btn_label = f"{name} (default)" if i == 0 else name
+                apply_btn = Gtk.Button(label=btn_label)
                 apply_btn.set_hexpand(True)
                 apply_btn.connect("clicked", self._on_apply_layout, name)
                 row.pack_start(apply_btn, True, True, 0)
@@ -366,7 +463,9 @@ class EVEOPreview(Gtk.Window):
 
         save_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         entry = Gtk.Entry()
-        entry.set_placeholder_text("Layout name…")
+        entry.set_placeholder_text("Layout name...")
+        if self._layout_dirty and default_name:
+            entry.set_text(default_name)
         save_btn = Gtk.Button(label="Save current")
         save_btn.connect("clicked", self._on_save_layout, entry)
         entry.connect("activate", lambda e: save_btn.clicked())
@@ -385,17 +484,20 @@ class EVEOPreview(Gtk.Window):
         self.config.settings.setdefault("layouts", {})[name] = positions
         self.config.save()
         print(f"[layout] saved '{name}' with {len(positions)} slots", flush=True)
+        self._set_layout_dirty(False)
         self._rebuild_layouts_popover()
 
     def _on_apply_layout(self, _btn, name):
         positions = self.config.settings.get("layouts", {}).get(name, [])
         ordered = self._ordered_xids()
+        self._suppress_move_prompt_until = time.monotonic() + 1.5
         for i, xid in enumerate(ordered):
             if i < len(positions):
                 thumb = self.thumbnails[xid]
                 if thumb.pinned:
                     continue   # pinned thumbnails hold their ground
                 thumb.move_to(*positions[i])
+        self._set_layout_dirty(False)
         print(f"[layout] applied '{name}'", flush=True)
         self._layouts_popover.popdown()
 
@@ -418,10 +520,23 @@ class EVEOPreview(Gtk.Window):
         snapshot = tuple((xid,) + tuple(self.thumbnails[xid].get_screen_pos())
                          for xid in self._ordered_xids())
         if snapshot != self._last_order:
+            old_positions = {e[0]: (e[1], e[2]) for e in self._last_order}
             old_ids = tuple(e[0] for e in self._last_order)
             self._last_order = snapshot
             if tuple(e[0] for e in snapshot) != old_ids:
                 self._refresh_hotkey_labels()
+            # Show a save-layout reminder when an existing thumbnail was moved
+            # by the user (ignore initial placement and programmatic applies).
+            if time.monotonic() >= getattr(self, "_suppress_move_prompt_until", 0.0):
+                moved = any(
+                    xid in old_positions and (
+                        abs(x - old_positions[xid][0]) > 4 or
+                        abs(y - old_positions[xid][1]) > 4
+                    )
+                    for (xid, x, y) in snapshot
+                )
+                if moved:
+                    self._set_layout_dirty(True)
             # Any position change moves the edge-snap magnet targets:
             # refresh every helper's sibling rectangles.
             if self.config.settings.get("edge_snap", False):
@@ -442,14 +557,32 @@ class EVEOPreview(Gtk.Window):
                 row._hotkey_label.show()
             self.thumbnails[xid].set_hotkey_label(text)
 
+    def _disconnect_watch(self, watch):
+        if not watch:
+            return
+        win, hid = watch
+        if win and hid:
+            try:
+                win.disconnect(hid)
+            except Exception:
+                pass
+
     def _remove_thumb(self, xid):
+        self._disconnect_watch(self._row_name_watches.pop(xid, None))
+        self._disconnect_watch(self._pending_watches.pop(xid, None))
+
         t = self.thumbnails.pop(xid, None)
         if t:
             t.destroy()
 
+        capture.forget(xid)
+
         row = self.client_rows.pop(xid, None)
         if row:
             row.destroy()
+
+        if not self.thumbnails:
+            self._set_layout_dirty(False)
 
         self._update_status()
 
@@ -469,23 +602,18 @@ class EVEOPreview(Gtk.Window):
                 pass
             if pid and _is_real_eve_client_process(pid):
                 hid = window.connect("name-changed", self._on_pending_window_name_changed)
-                self._pending_watches[xid] = hid
+                self._pending_watches[xid] = (window, hid)
 
     def _on_pending_window_name_changed(self, window):
         if self._check_and_add(window):
             # Successfully added — disconnect the watcher so it stops
             # running is_eve_window_steamaware + proc reads on every title change.
             xid = window.get_xid()
-            hid = self._pending_watches.pop(xid, None)
-            if hid:
-                try:
-                    window.disconnect(hid)
-                except Exception:
-                    pass
+            self._disconnect_watch(self._pending_watches.pop(xid, None))
 
     def _on_window_closed(self, _screen, window):
         xid = window.get_xid()
-        self._pending_watches.pop(xid, None)
+        self._disconnect_watch(self._pending_watches.pop(xid, None))
         self._remove_thumb(xid)
 
     def _periodic_client_scan(self):
@@ -507,6 +635,10 @@ class EVEOPreview(Gtk.Window):
             for xid in list(self.thumbnails.keys()):
                 if xid not in live_xids:
                     self._remove_thumb(xid)
+
+            for xid in list(self._pending_watches.keys()):
+                if xid not in live_xids:
+                    self._disconnect_watch(self._pending_watches.pop(xid, None))
 
             active = self.screen.get_active_window()
             if active:
@@ -580,6 +712,8 @@ class EVEOPreview(Gtk.Window):
             # Hide/show based on setting
             if self.config.settings.get("hide_active_client", False):
                 t.hide() if is_active else t.show()
+            elif getattr(t, "_hidden", False):
+                t.show()
 
             # Update opacity (layer-shell subprocess doesn't support GTK opacity)
             if not t._use_ls:
@@ -662,6 +796,14 @@ class EVEOPreview(Gtk.Window):
                 # Restart capture timer with new FPS (applies to both modes)
                 if t.live_window:
                     t._start_live_timer()
+            active = self.screen.get_active_window()
+            active_xid = active.get_xid() if active else self._last_polled_active_xid
+            if active_xid is not None:
+                self._apply_active_borders(active_xid)
+            elif not self.config.settings.get("hide_active_client", False):
+                for t in self.thumbnails.values():
+                    if getattr(t, "_hidden", False):
+                        t.show()
         dialog.destroy()
 
     def _update_status(self):

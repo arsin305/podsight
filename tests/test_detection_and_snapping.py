@@ -98,6 +98,61 @@ class SnappingAndOrderingTests(unittest.TestCase):
         )
         self.assertEqual(app_mod.EVEOPreview._ordered_xids(dummy_app), [0x2, 0x1, 0x3])
 
+    def test_default_layout_picks_first_saved_layout_and_next_free_slot(self):
+        t1 = types.SimpleNamespace(get_screen_pos=lambda: (100, 50))
+        t2 = types.SimpleNamespace(get_screen_pos=lambda: (0, 0))
+        dummy_app = types.SimpleNamespace(
+            config=types.SimpleNamespace(settings={
+                "layouts": {
+                    "Mining": [[100, 50], [430, 50]],
+                    "Alt": [[10, 10], [20, 20]],
+                }
+            }),
+            thumbnails={0x1: t1, 0x2: t2},
+        )
+        dummy_app._default_layout_entry = (
+            lambda: app_mod.EVEOPreview._default_layout_entry(dummy_app)
+        )
+
+        # First layout in insertion order is "Mining", not alphabetical "Alt".
+        self.assertEqual(dummy_app._default_layout_entry()[0], "Mining")
+        # Slot 0 (100, 50) is occupied by t1, so t2 gets slot 1 (430, 50).
+        self.assertEqual(
+            app_mod.EVEOPreview._next_default_layout_pos(dummy_app, exclude=t2),
+            (430, 50),
+        )
+        # Once both slots are occupied, returns None so fallback placement runs.
+        t2.get_screen_pos = lambda: (430, 50)
+        t3 = types.SimpleNamespace(get_screen_pos=lambda: (0, 0))
+        dummy_app.thumbnails[0x3] = t3
+        self.assertIsNone(
+            app_mod.EVEOPreview._next_default_layout_pos(dummy_app, exclude=t3)
+        )
+
+    def test_poll_thumbnail_order_marks_layout_dirty_on_user_move(self):
+        pos = [100, 50]
+        t1 = types.SimpleNamespace(get_screen_pos=lambda: tuple(pos))
+        dirty_calls = []
+        dummy_app = types.SimpleNamespace(
+            thumbnails={0x1: t1},
+            config=types.SimpleNamespace(settings={"edge_snap": False}),
+            _last_order=((0x1, 100, 50),),
+            _suppress_move_prompt_until=0.0,
+            _refresh_hotkey_labels=mock.Mock(),
+            _set_layout_dirty=lambda v: dirty_calls.append(v),
+        )
+        dummy_app._ordered_xids = lambda: app_mod.EVEOPreview._ordered_xids(dummy_app)
+
+        # Tiny 2px jitter should not trigger the reminder.
+        pos[:] = [102, 50]
+        app_mod.EVEOPreview._poll_thumbnail_order(dummy_app)
+        self.assertEqual(dirty_calls, [])
+
+        # Larger user drag triggers the save-layout reminder.
+        pos[:] = [250, 120]
+        app_mod.EVEOPreview._poll_thumbnail_order(dummy_app)
+        self.assertEqual(dirty_calls, [True])
+
 
 if __name__ == "__main__":
     unittest.main()

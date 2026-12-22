@@ -15,55 +15,9 @@ from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
 # surface by the Wayland compositor — and communicates via stdin/stdout pipes.
 # ---------------------------------------------------------------------------
 _LAYER_SHELL_HELPER = r"""
-import sys, os, base64, threading, time as _time, ctypes as _ct
+import sys, os, base64, threading, time as _time
 os.environ.setdefault("GDK_BACKEND", "wayland")
 
-# ---------------------------------------------------------------------------
-# XQueryPointer — true screen-absolute pointer position via X11/XWayland.
-# GDK3 Wayland derives "root" coordinates as window_origin + local_x, but
-# for layer-shell windows it uses origin=(0,0), making "root" == window-local.
-# XQueryPointer bypasses GDK and queries XWayland directly, giving the real
-# screen-absolute position regardless of where the layer-shell surface sits.
-# ---------------------------------------------------------------------------
-class _X11Ptr:
-    def __init__(self):
-        self._dpy = None
-        self._root = None
-        try:
-            _xlib = _ct.cdll.LoadLibrary("libX11.so.6")
-            _xlib.XOpenDisplay.restype  = _ct.c_void_p
-            _xlib.XOpenDisplay.argtypes = [_ct.c_char_p]
-            _xlib.XDefaultRootWindow.restype  = _ct.c_ulong
-            _xlib.XDefaultRootWindow.argtypes = [_ct.c_void_p]
-            _xlib.XQueryPointer.restype  = _ct.c_int
-            dpy = _xlib.XOpenDisplay(None)
-            if dpy:
-                self._xlib = _xlib
-                self._dpy  = _ct.c_void_p(dpy)
-                self._root = _xlib.XDefaultRootWindow(self._dpy)
-        except Exception:
-            pass
-
-    def get_pos(self):
-        if not self._dpy:
-            return None, None
-        try:
-            rx, ry = _ct.c_int(), _ct.c_int()
-            wx, wy = _ct.c_int(), _ct.c_int()
-            mask   = _ct.c_uint()
-            r_ret  = _ct.c_ulong()
-            child  = _ct.c_ulong()
-            self._xlib.XQueryPointer(
-                self._dpy, self._root,
-                _ct.byref(r_ret), _ct.byref(child),
-                _ct.byref(rx), _ct.byref(ry),
-                _ct.byref(wx), _ct.byref(wy),
-                _ct.byref(mask))
-            return rx.value, ry.value
-        except Exception:
-            return None, None
-
-_x11ptr = _X11Ptr()
 import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('GtkLayerShell', '0.1')
@@ -160,6 +114,17 @@ class _Thumb(Gtk.Window):
         self._mx, self._my = x, y
         GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, x)
         GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, y)
+
+    def set_size(self, w, h):
+        try:
+            pb = self._img.get_pixbuf()
+            if pb and (pb.get_width() != w or pb.get_height() != h):
+                scaled = pb.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR)
+                if scaled:
+                    self._img.set_from_pixbuf(scaled)
+        except Exception:
+            pass
+        self.resize(w, h)
 
     def set_frame(self, w, h, rs, data):
         # new_from_bytes() wraps data in a GLib.Bytes that the pixbuf keeps
@@ -347,7 +312,7 @@ def _reader():
             elif cmd == "POS" and len(parts) == 3:
                 GLib.idle_add(win.set_pos, int(parts[1]), int(parts[2]))
             elif cmd == "SIZE" and len(parts) == 3:
-                GLib.idle_add(win.resize, int(parts[1]), int(parts[2]))
+                GLib.idle_add(win.set_size, int(parts[1]), int(parts[2]))
             elif cmd == "ACTIVE" and len(parts) == 3:
                 GLib.idle_add(win.set_active, parts[1] == "1", parts[2])
             elif cmd == "TITLE":
@@ -393,6 +358,7 @@ class _LayerShellDisplay:
                  enter_cb=None, leave_cb=None, mclick_cb=None, dragend_cb=None):
         import sys as _sys
         self._x, self._y = x, y
+        self._destroyed = False
         self._click_cb = click_cb
         self._ctrl_click_cb = ctrl_click_cb
         self._pos_cb = pos_cb
@@ -423,16 +389,28 @@ class _LayerShellDisplay:
         self._ctrl_send(f"SIZE {w} {h}")
         self._ctrl_send(f"POS {x} {y}")
 
+    @property
+    def pid(self):
+        """PID of the live helper subprocess, or None if exited/destroyed."""
+        proc = getattr(self, "_proc", None)
+        if proc is None or self._destroyed:
+            return None
+        if proc.poll() is not None:
+            return None
+        return proc.pid
+
     # ------------------------------------------------------------------
     # Internal helpers — only called from the background _writer thread
     # or at startup before concurrent access begins.
 
     def _ctrl_send(self, msg):
         """Enqueue a small control message (non-blocking, never dropped)."""
+        if self._destroyed:
+            return
         self._ctrl_queue.put((msg + "\n").encode())
 
     def _writer(self):
-        """Single background thread that owns all stdin writes.
+        """Single background thread that owns all stdin writes and closing.
 
         Drains all pending control messages before sending each frame, so
         that ACTIVE/POS/SIZE updates are never delayed behind a large FRAME
@@ -440,47 +418,58 @@ class _LayerShellDisplay:
         control queue so we don't spin-loop consuming CPU.
         """
         stdin = self._proc.stdin
-        while True:
-            try:
-                # 1. Flush all queued control messages first (non-blocking).
-                while True:
+        try:
+            while True:
+                try:
+                    # 1. Flush all queued control messages first (non-blocking).
+                    while True:
+                        try:
+                            data = self._ctrl_queue.get_nowait()
+                            if data is None:
+                                return   # QUIT sentinel
+                            stdin.write(data)
+                        except _queue_mod.Empty:
+                            break
+
+                    # 2. Try to send one frame.
                     try:
-                        data = self._ctrl_queue.get_nowait()
+                        data = self._frame_queue.get_nowait()
+                        stdin.write(data)
+                        stdin.flush()
+                        continue
+                    except _queue_mod.Empty:
+                        pass
+
+                    # 3. Nothing to write — wait for next control message,
+                    #    flushing any partial writes first.
+                    try:
+                        stdin.flush()
+                    except Exception:
+                        pass
+                    try:
+                        data = self._ctrl_queue.get(timeout=0.05)
                         if data is None:
-                            return   # QUIT sentinel
+                            return
                         stdin.write(data)
                     except _queue_mod.Empty:
-                        break
+                        pass
 
-                # 2. Try to send one frame.
-                try:
-                    data = self._frame_queue.get_nowait()
-                    stdin.write(data)
-                    stdin.flush()
-                    continue
-                except _queue_mod.Empty:
-                    pass
-
-                # 3. Nothing to write — wait for next control message,
-                #    flushing any partial writes first.
-                try:
-                    stdin.flush()
                 except Exception:
-                    pass
-                try:
-                    data = self._ctrl_queue.get(timeout=0.05)
-                    if data is None:
-                        return
-                    stdin.write(data)
-                except _queue_mod.Empty:
-                    pass
-
+                    break
+        finally:
+            try:
+                stdin.flush()
             except Exception:
-                break
+                pass
+            try:
+                stdin.close()
+            except Exception:
+                pass
 
     def _reader(self):
+        stdout = self._proc.stdout
         try:
-            for line_b in iter(self._proc.stdout.readline, b""):
+            for line_b in iter(stdout.readline, b""):
                 line = line_b.decode("utf-8", errors="replace").strip()
                 if IPC_DEBUG and line and not line.startswith("FRAME"):
                     print(f"[ipc] {line}", flush=True)
@@ -510,9 +499,14 @@ class _LayerShellDisplay:
                     GLib.idle_add(self._leave_cb, priority=_P)
         except Exception:
             pass
+        finally:
+            try:
+                stdout.close()
+            except Exception:
+                pass
 
     def send_frame(self, pixbuf):
-        if not pixbuf:
+        if not pixbuf or self._destroyed:
             return
         if not pixbuf.get_has_alpha():
             pixbuf = pixbuf.add_alpha(False, 0, 0, 0)
@@ -565,9 +559,35 @@ class _LayerShellDisplay:
         self._ctrl_send("HIDE")
 
     def destroy(self):
-        self._ctrl_send("QUIT")
-        try:
-            self._proc.stdin.close()
-        except Exception:
-            pass
+        if self._destroyed:
+            return
+        self._destroyed = True
+        # Enqueue QUIT followed by the None sentinel so _writer is the sole
+        # owner of stdin: it flushes QUIT and closes stdin cleanly without
+        # racing the GTK main thread.
+        self._ctrl_queue.put(b"QUIT\n")
+        self._ctrl_queue.put(None)
+        proc = self._proc
+        if proc is None:
+            return
+
+        def _reap():
+            try:
+                proc.wait(timeout=2.0)
+            except _subproc.TimeoutExpired:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=1.0)
+                except _subproc.TimeoutExpired:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=1.0)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
+        _threading.Thread(target=_reap, daemon=True).start()
 

@@ -43,16 +43,50 @@ class _Stats:
         rec["capture_ms_total"] += capture_ms
 
     @staticmethod
-    def _rss_mb():
-        """Resident memory of this process in MB, read from /proc (Linux only)."""
+    def _pid_rss_mb(pid="self"):
+        """Resident memory of `pid` (or 'self') in MB, read from /proc (Linux only)."""
         try:
-            with open("/proc/self/status") as f:
+            with open(f"/proc/{pid}/status") as f:
                 for line in f:
                     if line.startswith("VmRSS:"):
                         return int(line.split()[1]) / 1024.0  # kB -> MB
         except Exception:
             pass
-        return -1.0
+        return None
+
+    @classmethod
+    def _rss_mb(cls):
+        """Resident memory of this process in MB, or -1.0 if unavailable."""
+        val = cls._pid_rss_mb("self")
+        return val if val is not None else -1.0
+
+    def _helper_pids(self):
+        """Collect unique live helper subprocess PIDs across registered thumbnails."""
+        pids = set()
+        for rec in list(self._per_thumb.values()):
+            thumb = rec.get("thumb")
+            getter = getattr(thumb, "helper_pid", None)
+            if callable(getter):
+                try:
+                    pid = getter()
+                except Exception:
+                    pid = None
+                if pid:
+                    pids.add(int(pid))
+        return sorted(pids)
+
+    def _memory_summary(self):
+        """Return (main_mb, helpers_mb, live_helper_count, total_mb)."""
+        main_mb = self._rss_mb()
+        helpers_mb = 0.0
+        live_helpers = 0
+        for pid in self._helper_pids():
+            rss = self._pid_rss_mb(pid)
+            if rss is not None:
+                helpers_mb += rss
+                live_helpers += 1
+        total_mb = (main_mb + helpers_mb) if main_mb >= 0 else -1.0
+        return main_mb, helpers_mb, live_helpers, total_mb
 
     def start(self):
         if self._started:
@@ -84,8 +118,12 @@ class _Stats:
             rec["frames"] = 0
             rec["capture_ms_total"] = 0.0
             rec["last_report"] = now
-        print(f"[stats] rss={self._rss_mb():.0f}MB thumbnails={len(self._per_thumb)}",
-              file=os.sys.stderr)
+        main_mb, helpers_mb, helper_count, total_mb = self._memory_summary()
+        print(
+            f"[stats] rss={main_mb:.0f}MB helpers={helpers_mb:.0f}MB({helper_count}) "
+            f"total={total_mb:.0f}MB thumbnails={len(self._per_thumb)}",
+            file=os.sys.stderr,
+        )
         for ln in lines:
             print(ln, file=os.sys.stderr)
         return True  # keep the timer repeating

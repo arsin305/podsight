@@ -3,6 +3,9 @@ from . import platform  # noqa: F401 — env/gi setup must run first
 from .platform import install_hint
 from gi.repository import Gtk, Gdk
 
+_SCREEN_CSS_PROVIDER = None
+
+
 class SettingsDialog(Gtk.Dialog):
     def __init__(self, parent, config):
         super().__init__(title="Settings", parent=parent, flags=0)
@@ -51,6 +54,12 @@ class SettingsDialog(Gtk.Dialog):
         self.show_all()
 
     def _apply_styles(self):
+        global _SCREEN_CSS_PROVIDER
+        if _SCREEN_CSS_PROVIDER is not None:
+            return
+        screen = Gdk.Screen.get_default()
+        if screen is None:
+            return
         css_provider = Gtk.CssProvider()
         css = b"""
         .section-title {
@@ -60,10 +69,11 @@ class SettingsDialog(Gtk.Dialog):
         """
         css_provider.load_from_data(css)
         Gtk.StyleContext.add_provider_for_screen(
-            Gdk.Screen.get_default(),
+            screen,
             css_provider,
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
+        _SCREEN_CSS_PROVIDER = css_provider
 
     def _create_display_page(self):
         vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
