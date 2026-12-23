@@ -15,11 +15,11 @@ It is an independent Linux implementation (not a port of the Windows EVE-O Previ
 - **Drag to reposition:** left-drag or right-drag; positions persist across sessions
 - **Ctrl+Click to minimize** the corresponding client
 - **Zoom on hover** with configurable factor
-- **Active client highlight:** colored border on the focused client's thumbnail
+- **Active client highlight:** configurable border color and width (1 to 12 px) on the focused client's thumbnail
 - **System tray:** Show/Hide menu, optional close-to-tray and start-in-tray
-- **Hotkey switching:** Ctrl+Alt+arrows cycle clients, Ctrl+Alt+1-9 jump directly (focus only, never input)
+- **Hotkey switching:** Ctrl+Alt+arrows cycle clients, Ctrl+Alt+1-9 jump directly, with clickable per-character pinned slots (focus only, never input)
 - **Pins, snapping, layouts:** middle-click pin, live 32 px grid + edge magnetism, named layout profiles
-- **Settings dialog:** size, opacity, FPS, border color, behavior toggles
+- **Settings dialog:** size, opacity, FPS, border color and width, behavior toggles
 
 ## Architecture Overview
 
@@ -96,14 +96,14 @@ podsight/
 ├── tests/                      stdlib unittest suite (offline checks)
 └── podsight_pkg/
     ├── __init__.py             version string
-    ├── platform.py             env + gi init, distro hints, X11 helpers (~440)
+    ├── platform.py             env + gi init, distro hints, KWin/X11    (~565)
     ├── capture.py              XComposite/XRender capture + LRU cache   (~410)
-    ├── layer_shell.py          shared Wayland daemon + binary IPC       (~1140)
-    ├── config.py               XDG settings load/save + migration       (~75)
+    ├── layer_shell.py          shared Wayland daemon + binary IPC       (~1265)
+    ├── config.py               XDG settings load/save + migration       (~80)
     ├── stats.py                --stats counters + combined RSS          (~130)
-    ├── thumbnail.py            per-client preview + X11/LS parity       (~1050)
-    ├── app.py                  detection, layouts, management window    (~835)
-    ├── settings_dialog.py      settings UI                              (~475)
+    ├── thumbnail.py            per-client preview + X11/LS parity       (~1080)
+    ├── app.py                  detection, layouts, hotkeys, main UI     (~1020)
+    ├── settings_dialog.py      settings UI                              (~495)
     ├── tray.py                 StatusNotifier tray icon                 (~65)
     └── hotkeys.py              XGrabKey client switching                (~185)
 ```
@@ -147,7 +147,7 @@ One `Gtk.Window` per client (type hint UTILITY, skip-taskbar/pager, so thumbnail
 
 Tick order: hidden -> skip; minimized or not viewable -> cached icon fallback (scaled once per target size); in layer-shell mode, `capture.grab_scaled_rgb()` streams raw RGB directly to the daemon without creating an intermediate `GdkPixbuf`; in X11/XWayland mode, `capture.grab_scaled()`; on `None`, legacy `Gdk.pixbuf_get_from_window` + `scale_simple`. If the legacy path also yields nothing, the window may be a Wine **Fixed Window** whose content renders into a *child* XID: `_try_bind_child()` (rate-limited to once per second) walks `XQueryTree` children and rebinds capture to the topmost child with a real size.
 
-Also here: click/drag state machine (click-vs-drag threshold, Ctrl+click minimize on release across both paths), X11/XWayland `configure-event` drag-settle snapping + debounced position saves, unified `activate_client()` focus cascade, escaped live character-name overlays (`extract_char_name()` + `GLib.markup_escape_text()`), reusable single `CssProvider` for border updates, hover zoom with pixbuf rescaling before GTK window shrink, `apply_opacity()`, `set_always_on_top()`, and full cleanup in `_cleanup_resources()`.
+Also here: click/drag state machine (`set_accept_focus(False)` so thumbnails never steal keyboard focus or disrupt Alt-Tab, click-vs-drag threshold, Ctrl+click minimize on release across both paths), X11/XWayland `configure-event` drag-settle snapping + debounced position saves, unified `activate_client()` focus cascade, escaped live character-name overlays (`extract_char_name()` + `GLib.markup_escape_text()`), reusable single `CssProvider` for configurable border color and width (`clamp_border_width()`), hover zoom with pixbuf rescaling before GTK window shrink, `apply_opacity()`, `set_always_on_top()`, and full cleanup in `_cleanup_resources()`.
 
 ### `layer_shell.py`: shared Wayland OVERLAY daemon
 
@@ -181,13 +181,13 @@ Related machinery elsewhere: thumbnails expose `activate_client()` (the same cas
 
 **Why ctypes instead of python-xlib?** No third-party dependencies: everything ships with a stock Linux/GTK install. The bindings are small and local to where they're used.
 
-**Why a package instead of one file?** At ~2,400 lines the single file mixed six concerns. The split (done as a purely mechanical refactor, verified against recorded `--stats` baselines) keeps each module under ~700 lines and gave the capture rewrite a clean home.
+**Why a package instead of one file?** At ~2,400 lines the single file mixed six concerns. Splitting it into focused modules kept capture, Wayland IPC, platform glue, detection, and UI cleanly separated as the codebase grew.
 
 **Why XComposite/XRender instead of PipeWire?** EVE always runs through Wine/Proton -> XWayland, so its windows are X windows even on a Wayland desktop; X capture works everywhere PodSight can run and needs no portal permission dialogs. PipeWire capture would only matter for native Wayland windows, which EVE never is.
 
 **Why keep the legacy capture path?** It costs ~15 lines, covers X servers without the extensions, and more importantly its failure mode drives the Wine child-XID rebinding logic. `grab_scaled()` returning `None` deliberately falls through to it.
 
-**Why the activation cascade?** No single activation method works across all WM configurations and XWayland quirks. `wmctrl` -> `xdotool` -> PID sibling -> `_NET_ACTIVE_WINDOW`/`XSetInputFocus`/`WM_TAKE_FOCUS` -> `Wnck`, first success wins.
+**Why the activation cascade?** No single activation method works across all WM configurations and XWayland quirks. On KDE Plasma 6 Wayland, PodSight activates natively via KWin's D-Bus Scripting API paired with `_net_activate_window()` (for Wine's `WM_TAKE_FOCUS`). On other desktops or X11, it runs `wmctrl` -> `xdotool` -> PID sibling -> `_NET_ACTIVE_WINDOW`/`XSetInputFocus`/`WM_TAKE_FOCUS` -> `Wnck`, first success wins.
 
 ## Dependencies
 

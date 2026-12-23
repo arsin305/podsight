@@ -46,7 +46,7 @@ Live thumbnail previews for multiboxing EVE Online on Linux (formerly *EVE-O Pre
 - Python 3.8+, PyGObject, GTK 3, and `libwnck` 3 (no pip dependencies)
 - Optional: `wmctrl` and `xdotool` (click-to-focus reliability), `gtk-layer-shell` (overlay above fullscreen clients on KDE/wlroots), `libayatana-appindicator` (system tray)
 
-Tested on Fedora 44 (KDE Plasma 6 Wayland + `gtk-layer-shell`) and Ubuntu 26.04 (GNOME Wayland via XWayland) with EVE Online through Steam/Proton.
+Tested on Fedora 45 (KDE Plasma 6 Wayland + `gtk-layer-shell`) and Ubuntu 26.04 (GNOME Wayland via XWayland) with EVE Online through Steam/Proton.
 
 ## Install
 
@@ -81,7 +81,20 @@ sudo pacman -S wmctrl xdotool gtk-layer-shell libayatana-appindicator
 
 ### 2. Install PodSight
 
-**Per-user install (no `sudo`):**
+**Prebuilt packages (recommended):** download the latest `.deb`, `.rpm`, or `.AppImage` (with `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/arsin305/podsight/releases):
+```bash
+# Debian / Ubuntu
+sudo apt install ./podsight_*_all.deb
+
+# Fedora / RHEL
+sudo dnf install ./podsight-*.noarch.rpm
+
+# Portable AppImage (uses host Python 3, GTK 3, and libwnck)
+chmod +x PodSight-*-x86_64.AppImage
+./PodSight-*-x86_64.AppImage
+```
+
+**Per-user install from source (no `sudo`):**
 ```bash
 git clone https://github.com/arsin305/podsight.git
 cd podsight
@@ -90,21 +103,12 @@ cd podsight
 
 `install.sh` respects `XDG_DATA_HOME` (default `~/.local/share/podsight/`), adds a desktop menu entry and icon, and creates `~/.local/bin/podsight` (menu launches log to `$XDG_STATE_HOME/podsight/podsight.log`). Remove everything with `./uninstall.sh`.
 
-**Native packages and AppImage (build from a checkout):**
+**Build native packages or AppImage from a checkout:**
 ```bash
-# Debian / Ubuntu (.deb)
-./packaging/deb/build-deb.sh
-sudo apt install ./dist/podsight_*_all.deb
-
-# Fedora / RHEL (.rpm, requires rpm-build)
-./packaging/rpm/build-rpm.sh
-sudo dnf install ./dist/podsight-*.noarch.rpm
-
-# Arch Linux (PKGBUILD for makepkg / AUR)
-# See packaging/arch/PKGBUILD
-
-# Portable AppImage (uses host Python 3, GTK 3, and libwnck; requires appimagetool)
-./packaging/appimage/build-appimage.sh
+./packaging/deb/build-deb.sh            # Debian / Ubuntu (.deb -> dist/)
+./packaging/rpm/build-rpm.sh            # Fedora / RHEL (.rpm -> dist/, needs rpm-build)
+./packaging/appimage/build-appimage.sh  # AppImage (-> dist/, needs appimagetool)
+# Arch Linux: build with packaging/arch/PKGBUILD (makepkg)
 ```
 
 To run straight from the checkout without installing:
@@ -127,7 +131,7 @@ python3 podsight.py
 
 ## Configuration
 
-Settings live in `$XDG_CONFIG_HOME/podsight/config.json` (defaults to `~/.config/podsight/config.json`, migrated automatically from `eve-o-preview-linux/config.json` on first run) and can be changed from the gear icon in the management window. Display and behavior changes (including overlays, hotkey labels, opacity, active border color, and always-on-top) apply live on both X11/XWayland and Wayland layer-shell.
+Settings live in `$XDG_CONFIG_HOME/podsight/config.json` (defaults to `~/.config/podsight/config.json`, migrated automatically from `eve-o-preview-linux/config.json` on first run) and can be changed from the gear icon in the management window. Display and behavior changes (including overlays, hotkey labels, opacity, active border color and width, and always-on-top) apply live on both X11/XWayland and Wayland layer-shell.
 
 | Setting | Default | Notes |
 |---|---|---|
@@ -148,7 +152,7 @@ Settings live in `$XDG_CONFIG_HOME/podsight/config.json` (defaults to `~/.config
 
 EVE Online runs under Wine/Proton, so its windows are XWayland windows even on a Wayland desktop. PodSight discovers clients through `libwnck` (matching `EVE - <Character>` titles and process command lines while filtering out the launcher) and captures them using `XComposite` + `XRender`. Scaling happens on the X server so only thumbnail-sized frames (~250 KB) cross the socket instead of full-resolution frames (~8 MB). If those extensions are unavailable, capture falls back to `Gdk.pixbuf_get_from_window()`.
 
-On Wayland compositors that implement `zwlr_layer_shell_v1` (KDE Plasma, Sway, Hyprland), thumbnails render inside a single shared `GDK_BACKEND=wayland` layer-shell OVERLAY helper daemon over length-prefixed binary RGB frames, keeping them above fullscreen EVE windows with minimal overhead. On X11 and GNOME Wayland (Mutter does not implement layer-shell), thumbnails render as always-on-top X11/XWayland windows.
+On Wayland compositors that implement `zwlr_layer_shell_v1` (KDE Plasma, Sway, Hyprland), thumbnails render inside a single shared `GDK_BACKEND=wayland` layer-shell OVERLAY helper daemon over length-prefixed binary RGB frames with per-monitor output mapping (`GtkLayerShell.set_monitor`), keeping them above fullscreen EVE windows with minimal overhead. On KDE Plasma 6 Wayland, window activation uses KWin's D-Bus Scripting API natively so layer-shell clicks stay focused reliably. On X11 and GNOME Wayland (Mutter does not implement layer-shell), thumbnails render as always-on-top X11/XWayland windows.
 
 For a deeper look at the modules, see [CODE_WALKTHROUGH.md](CODE_WALKTHROUGH.md).
 
@@ -167,7 +171,7 @@ PODSIGHT_IPC_DEBUG=1 python3 podsight.py  # trace layer-shell IPC messages
 ## Troubleshooting
 
 - **Thumbnails not showing up:** Make sure the character is loaded past character select (title resolves to `EVE - CharacterName`) and check `ps aux | grep exefile`.
-- **Click-to-focus not switching windows:** Install `wmctrl` and `xdotool`, then watch `[click]` lines in terminal output to see which strategy ran.
+- **Click-to-focus not switching windows:** On KDE Plasma 6 Wayland, check that `[click] kwin_dbus=True` appears in terminal output. On GNOME, wlroots, or X11, install `wmctrl` and `xdotool`, then watch `[click]` lines in terminal output to see which strategy ran.
 - **Thumbnails behind EVE on Wayland:** On KDE Plasma, Sway, or Hyprland, install `gtk-layer-shell`. On GNOME Wayland (Mutter), run EVE in **Fixed Window** (borderless) or **Windowed** mode rather than exclusive fullscreen.
 - **Black thumbnails:** Check that startup logs say `Server-side capture active (XComposite + XRender)` and that GPU/Mesa drivers are current.
 
