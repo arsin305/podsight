@@ -60,9 +60,9 @@ dst.write_text(src.read_text(encoding="utf-8").replace("@LAUNCHER@", "/usr/bin/p
 chmod 0644 %{buildroot}%{_datadir}/applications/podsight.desktop
 
 %check
-python3 -m py_compile \
-    %{buildroot}%{_datadir}/podsight/podsight.py \
-    %{buildroot}%{_datadir}/podsight/podsight_pkg/*.py
+# Compile from the build directory (not %%{buildroot}) so no buildroot-embedded
+# .pyc files are packaged into the noarch RPM.
+python3 -m py_compile podsight.py podsight_pkg/*.py
 if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate %{buildroot}%{_datadir}/applications/podsight.desktop
 fi
