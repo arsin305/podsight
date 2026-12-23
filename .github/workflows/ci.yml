@@ -55,19 +55,33 @@ jobs:
 
   package-rpm:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     container:
       image: fedora:latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Install RPM build tools
-        run: dnf install -y rpm-build python3 desktop-file-utils appstream
+        run: |
+          dnf install -y \
+            --setopt=fedora-cisco-openh264.enabled=0 \
+            --setopt=install_weak_deps=False \
+            --setopt=ip_resolve=4 \
+            --setopt=timeout=30 \
+            --setopt=minrate=50000 \
+            rpm-build python3 tar gzip desktop-file-utils appstream
 
       - name: Build and smoke-test .rpm package
         run: |
           ./packaging/rpm/build-rpm.sh
           rpm -qlp dist/podsight-*.noarch.rpm
-          dnf install -y dist/podsight-*.noarch.rpm
+          dnf install -y \
+            --setopt=fedora-cisco-openh264.enabled=0 \
+            --setopt=install_weak_deps=False \
+            --setopt=ip_resolve=4 \
+            --setopt=timeout=30 \
+            --setopt=minrate=50000 \
+            dist/podsight-*.noarch.rpm
           /usr/bin/podsight --version
           /usr/bin/podsight --help
           appstreamcli validate --no-net /usr/share/metainfo/io.github.arsin305.podsight.metainfo.xml
