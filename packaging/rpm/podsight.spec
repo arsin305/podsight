@@ -1,4 +1,4 @@
-%{!?pkg_version:%define pkg_version 0.8.0}
+%{!?pkg_version:%define pkg_version 0.9.0}
 
 Name:           podsight
 Version:        %{pkg_version}
@@ -77,5 +77,8 @@ fi
 %{_datadir}/metainfo/io.github.arsin305.podsight.metainfo.xml
 
 %changelog
+* Wed Dec 23 2026 arsin305 <90162869+arsin305@users.noreply.github.com> - 0.9.0-1
+- Release 0.9.0: shared Wayland daemon, binary RGB IPC, live parity, and native packaging
+
 * Tue Dec 22 2026 arsin305 <90162869+arsin305@users.noreply.github.com> - 0.8.0-1
 - Initial native RPM spec for PodSight

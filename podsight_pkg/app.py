@@ -1,6 +1,7 @@
 """EVE client discovery and the PodSight management window."""
 import os, time
 from . import platform  # noqa: F401 — env/gi setup must run first
+from . import __version__
 from .platform import SELF_PID, SCRIPT_BASENAME, _WAYLAND_SESSION, _LAYER_SHELL_AVAILABLE
 from . import capture
 from . import layer_shell
@@ -102,7 +103,7 @@ class EVEOPreview(Gtk.Window):
         headerbar = Gtk.HeaderBar()
         headerbar.set_show_close_button(True)
         headerbar.set_title("PodSight")
-        headerbar.set_subtitle("Linux Edition")
+        headerbar.set_subtitle(f"Linux Edition \u00b7 v{__version__}")
         self.set_titlebar(headerbar)
 
         # Settings button in header

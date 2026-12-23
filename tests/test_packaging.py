@@ -27,6 +27,23 @@ class MetadataValidationTests(unittest.TestCase):
         self.assertIsNotNone(launchable)
         self.assertEqual(launchable.text, "podsight.desktop")
 
+    def test_packaging_versions_and_metainfo_release_match_package_version(self):
+        spec = (_REPO_ROOT / "packaging" / "rpm" / "podsight.spec").read_text(encoding="utf-8")
+        self.assertIn(f"pkg_version {__version__}", spec)
+
+        pkgbuild = (_REPO_ROOT / "packaging" / "arch" / "PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn(f"pkgver={__version__}", pkgbuild)
+
+        meta = ET.fromstring(
+            (_REPO_ROOT / "assets" / "podsight.metainfo.xml").read_text(encoding="utf-8")
+        )
+        releases = meta.findall("./releases/release")
+        self.assertTrue(releases, "Expected at least one <release> entry")
+        self.assertEqual(releases[0].attrib.get("version"), __version__)
+
+        app_src = (_REPO_ROOT / "podsight_pkg" / "app.py").read_text(encoding="utf-8")
+        self.assertIn("v{__version__}", app_src)
+
     def test_appstreamcli_validates_metainfo(self):
         if not shutil.which("appstreamcli"):
             self.skipTest("appstreamcli not installed")

@@ -35,6 +35,16 @@
   </keywords>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.9.0" date="2026-12-23">
+      <description>
+        <p>
+          Shared Wayland layer-shell helper daemon with binary RGB frame IPC,
+          memory and capture efficiency fixes, live Settings parity across
+          X11/XWayland and Wayland layer-shell, XDG compliance, and native
+          packaging (.deb, .rpm, Arch PKGBUILD, and thin AppImage).
+        </p>
+      </description>
+    </release>
     <release version="0.8.0" date="2026-08-28" />
   </releases>
 </component>
