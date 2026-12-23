@@ -5,7 +5,7 @@ from .platform import SELF_PID, SCRIPT_BASENAME, _WAYLAND_SESSION, _LAYER_SHELL_
 from . import capture
 from . import layer_shell
 from .config import Config
-from .thumbnail import ThumbnailWindow
+from .thumbnail import ThumbnailWindow, extract_char_name
 from .settings_dialog import SettingsDialog
 from gi.repository import Gtk, Gdk, Wnck, GLib
 
@@ -140,16 +140,26 @@ class EVEOPreview(Gtk.Window):
         info_box.set_margin_bottom(10)
         
         session = os.environ.get("XDG_SESSION_TYPE", "unknown")
-        backend = os.environ.get("GDK_BACKEND", "unknown")
-        
+        if _WAYLAND_SESSION:
+            display_mode = "layer-shell" if _LAYER_SHELL_AVAILABLE else "XWayland"
+        else:
+            display_mode = "X11"
+        capture_mode = "XComposite" if capture.AVAILABLE else "legacy"
+
         session_label = Gtk.Label(label=f"Session: {session}")
         info_box.pack_start(session_label, False, False, 0)
-        
+
         separator1 = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
         info_box.pack_start(separator1, False, False, 0)
-        
-        backend_label = Gtk.Label(label=f"Backend: {backend}")
-        info_box.pack_start(backend_label, False, False, 0)
+
+        display_label = Gtk.Label(label=f"Display: {display_mode}")
+        info_box.pack_start(display_label, False, False, 0)
+
+        separator2 = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
+        info_box.pack_start(separator2, False, False, 0)
+
+        capture_label = Gtk.Label(label=f"Capture: {capture_mode}")
+        info_box.pack_start(capture_label, False, False, 0)
         
         vbox.pack_start(info_box, False, False, 0)
 
@@ -385,9 +395,7 @@ class EVEOPreview(Gtk.Window):
 
         def _refresh_row_label(*_args):
             raw = window.get_name() or "EVE"
-            display = raw
-            if " - " in raw:
-                display = raw.split(" - ", 1)[1].split("[")[0].strip()
+            display = extract_char_name(raw) or "EVE"
             label.set_text(display)
         hid = window.connect("name-changed", _refresh_row_label)
         self._row_name_watches[xid] = (window, hid)
@@ -733,12 +741,8 @@ class EVEOPreview(Gtk.Window):
             elif getattr(t, "_hidden", False):
                 t.show()
 
-            # Update opacity (layer-shell subprocess doesn't support GTK opacity)
-            if not t._use_ls:
-                try:
-                    t.set_opacity(1.0 if is_active else self.config.settings.get("opacity", 0.95))
-                except Exception:
-                    pass
+            # Update opacity on both X11/XWayland and Wayland layer-shell
+            t.apply_opacity(is_active=is_active)
 
         # Defer re-raise for XWayland thumbnails only (layer-shell is always on top).
         if self.config.settings.get("always_on_top", True):
@@ -788,40 +792,38 @@ class EVEOPreview(Gtk.Window):
         except Exception:
             pass
 
+    def apply_settings_to_thumbnails(self):
+        """Apply current settings live to every thumbnail on both backends."""
+        always_on_top = self.config.settings.get("always_on_top", True)
+        for t in self.thumbnails.values():
+            t.original_size = (self.config.settings["thumbnail_width"],
+                               self.config.settings["thumbnail_height"])
+            t.is_hovering = False
+            t.resize(*t.original_size)
+            t._target_w, t._target_h = t.original_size
+            t.apply_snap_settings()
+            t.set_always_on_top(always_on_top)
+            t.refresh_title_overlay()
+            t.apply_opacity()
+            t.refresh_border_style()
+            # Restart capture timer with new FPS (applies to both modes)
+            if t.live_window:
+                t._start_live_timer()
+        self._refresh_hotkey_labels()
+        active = self.screen.get_active_window()
+        active_xid = active.get_xid() if active else self._last_polled_active_xid
+        if active_xid is not None:
+            self._apply_active_borders(active_xid)
+        elif not self.config.settings.get("hide_active_client", False):
+            for t in self.thumbnails.values():
+                if getattr(t, "_hidden", False):
+                    t.show()
+
     def _show_settings(self, _btn):
         dialog = SettingsDialog(self, self.config)
         if dialog.run() == Gtk.ResponseType.OK:
             dialog.save_settings()
-            for t in self.thumbnails.values():
-                t.original_size = (self.config.settings["thumbnail_width"],
-                                   self.config.settings["thumbnail_height"])
-                t.resize(*t.original_size)
-                t._target_w, t._target_h = t.original_size
-                t.apply_snap_settings()
-                if not t._use_ls:
-                    try:
-                        t.set_opacity(self.config.settings.get("opacity", 0.95))
-                    except Exception:
-                        pass
-                    # Update overlay visibility (only applies to GTK-rendered thumbnails)
-                    if hasattr(t, 'label'):
-                        if self.config.settings.get("show_overlay", True):
-                            t.label.show()
-                        else:
-                            t.label.hide()
-                    # Update border colors
-                    t._update_border_style()
-                # Restart capture timer with new FPS (applies to both modes)
-                if t.live_window:
-                    t._start_live_timer()
-            active = self.screen.get_active_window()
-            active_xid = active.get_xid() if active else self._last_polled_active_xid
-            if active_xid is not None:
-                self._apply_active_borders(active_xid)
-            elif not self.config.settings.get("hide_active_client", False):
-                for t in self.thumbnails.values():
-                    if getattr(t, "_hidden", False):
-                        t.show()
+            self.apply_settings_to_thumbnails()
         dialog.destroy()
 
     def _update_status(self):

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.arsin305.podsight</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>PodSight</name>
+  <summary>Live thumbnail previews for multiboxing EVE Online on Linux</summary>
+  <developer id="io.github.arsin305">
+    <name>arsin305</name>
+  </developer>
+  <description>
+    <p>
+      PodSight displays live floating thumbnail previews for running EVE Online
+      clients on Linux. Click a thumbnail to focus that client, drag to
+      reposition, zoom on hover, and switch windows with focus-only hotkeys.
+    </p>
+    <p>
+      Capture runs server-side through XComposite and XRender, working on X11
+      and Wayland via XWayland with optional gtk-layer-shell overlays on KDE
+      Plasma, Sway, Hyprland, and other wlroots compositors.
+    </p>
+  </description>
+  <launchable type="desktop-id">podsight.desktop</launchable>
+  <url type="homepage">https://github.com/arsin305/podsight</url>
+  <url type="bugtracker">https://github.com/arsin305/podsight/issues</url>
+  <categories>
+    <category>Game</category>
+    <category>Utility</category>
+  </categories>
+  <keywords>
+    <keyword>EVE Online</keyword>
+    <keyword>multibox</keyword>
+    <keyword>preview</keyword>
+    <keyword>thumbnail</keyword>
+  </keywords>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.8.0" date="2026-08-28" />
+  </releases>
+</component>

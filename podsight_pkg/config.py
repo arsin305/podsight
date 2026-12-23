@@ -1,22 +1,37 @@
 """Configuration load/save with one-time migration from the old app name."""
-import json, shutil
+import json, os, shutil
 from pathlib import Path as _Path
 
 _OLD_CONFIG = _Path.home() / ".config" / "eve-o-preview-linux" / "config.json"
 
+
+def _xdg_config_home():
+    """Return $XDG_CONFIG_HOME if set, else ~/.config."""
+    env = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if env:
+        return _Path(env).expanduser()
+    return _Path.home() / ".config"
+
+
 class Config:
     def __init__(self):
-        self.config_dir = _Path.home() / ".config" / "podsight"
+        cfg_root = _xdg_config_home()
+        self.config_dir = cfg_root / "podsight"
         self.config_file = self.config_dir / "config.json"
         self.config_dir.mkdir(parents=True, exist_ok=True)
         # One-time migration from the pre-rename config location. The old
         # file is copied, not moved, so downgrading remains possible.
-        if not self.config_file.exists() and _OLD_CONFIG.exists():
-            try:
-                shutil.copy2(_OLD_CONFIG, self.config_file)
-                print(f"[podsight] Migrated settings from {_OLD_CONFIG}")
-            except Exception as e:
-                print(f"[podsight] Config migration failed: {e}")
+        if not self.config_file.exists():
+            xdg_old = cfg_root / "eve-o-preview-linux" / "config.json"
+            candidates = [xdg_old] if xdg_old == _OLD_CONFIG else [xdg_old, _OLD_CONFIG]
+            for old_path in candidates:
+                if old_path.exists():
+                    try:
+                        shutil.copy2(old_path, self.config_file)
+                        print(f"[podsight] Migrated settings from {old_path}")
+                    except Exception as e:
+                        print(f"[podsight] Config migration failed: {e}")
+                    break
         self.default_config = {
             "thumbnail_width": 320,
             "thumbnail_height": 200,

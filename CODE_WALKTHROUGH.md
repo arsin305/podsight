@@ -52,20 +52,20 @@ It is an independent Linux implementation (not a port of the Windows EVE-O Previ
         │ every frame                  │ Wayland only
         ▼                              ▼
 ┌──────────────────────┐   ┌───────────────────────────────┐
-│    capture (module)  │   │  layer_shell._LayerShellDisplay│
-│ XComposite + XRender │   │  subprocess wrapper, pipe IPC  │
-│ server-side scaling  │   │  spawns _LAYER_SHELL_HELPER    │
-└──────────────────────┘   │  (GDK_BACKEND=wayland,         │
-                           │   gtk-layer-shell OVERLAY)     │
+│    capture (module)  │   │  layer_shell._LayerShellDaemon│
+│ XComposite + XRender │   │  single shared Wayland helper │
+│ server-side scaling  │   │  binary RGB frame IPC + replay│
+└──────────────────────┘   │  (GDK_BACKEND=wayland,        │
+                           │   gtk-layer-shell OVERLAY)    │
                            └───────────────────────────────┘
 
-Supporting modules: platform (env/gi/X11 ctypes), config (settings +
-migration), stats (--stats counters), tray (StatusNotifier icon).
+Supporting modules: platform (env/gi/X11 ctypes), config (XDG settings +
+migration), stats (--stats counters + helper RSS), tray (StatusNotifier icon).
 ```
 
-### Why the Subprocess Architecture (Wayland)?
+### Why the Shared Subprocess Architecture (Wayland)?
 
-The main process **must** use the X11 GDK backend because `Wnck` (window enumeration) only works on X11. But on Wayland, X11 windows can't reliably float above fullscreen XWayland surfaces. So each thumbnail can be displayed by a child process running `GDK_BACKEND=wayland` with **gtk-layer-shell**, which creates a compositor-level OVERLAY surface that is unconditionally above everything. Main process and helper speak a small text protocol over stdin/stdout.
+The main process **must** use the X11 GDK backend because `Wnck` (window enumeration) only works on X11. On Wayland, X11 windows cannot reliably float above fullscreen XWayland surfaces. Instead of spawning one helper process per thumbnail, PodSight runs a single shared child process (`_LayerShellDaemon`) under `GDK_BACKEND=wayland` with **gtk-layer-shell**, hosting every active thumbnail as an OVERLAY window keyed by XID. Frames travel as length-prefixed raw RGB/RGBA binary messages (`BINFRAME`) with per-XID coalescing (stale frames are overwritten rather than queued) and automatic state replay if the helper restarts unexpectedly.
 
 ### Why Server-Side Capture?
 
@@ -76,73 +76,81 @@ The current pipeline (`capture.py`):
 1. `XCompositeRedirectWindow` (once per window) + `XCompositeNameWindowPixmap`: a server-side reference to the window's offscreen backing, no pixels copied
 2. `XRenderSetPictureTransform` + `XRenderComposite`: the X server scales down to thumbnail size (GPU-accelerated under XWayland/glamor)
 3. `XGetImage` on the **small** destination pixmap: only ~250 KB crosses the socket
-4. Byte-swizzle BGRX→RGB using Python slice assignment (C speed) into a `GdkPixbuf`
+4. Byte-swizzle BGRX to RGB using Python slice assignment (C speed) directly into raw bytes (`grab_scaled_rgb()` for layer-shell binary IPC) or a `GdkPixbuf` (`grab_scaled()` for X11/XWayland)
 
-Measured result: ~2–3 ms per capture, 25 fps locked with three clients, RSS down from ~200 MB to ~70 MB (no more full-size intermediate pixbufs).
+Measured result: ~1 to 3 ms per capture, 15 to 25 fps locked across multiple clients, and low flat RSS (~73 to 78 MB on Ubuntu GNOME; one shared helper instead of one per client on KDE Wayland).
 
 ## Package Layout
 
 ```
 podsight/
-├── podsight.py                 entry point (~90 lines)
-├── install.sh / uninstall.sh   per-user installer (XDG paths)
-├── assets/                     icon (SVG) + .desktop template
+├── podsight.py                 entry point + early CLI flags (~140)
+├── install.sh / uninstall.sh   per-user XDG installer/uninstaller
+├── assets/                     icon (SVG), .desktop template, AppStream metainfo
+├── packaging/
+│   ├── podsight-launcher.sh    shared /usr/bin/podsight wrapper for system packages
+│   ├── deb/build-deb.sh        Debian/Ubuntu noarch .deb builder
+│   ├── rpm/                    Fedora/RHEL noarch .spec + build-rpm.sh
+│   ├── arch/PKGBUILD           Arch Linux / AUR package definition
+│   └── appimage/               thin AppImage AppRun + build-appimage.sh
+├── tests/                      stdlib unittest suite (offline checks)
 └── podsight_pkg/
     ├── __init__.py             version string
-    ├── platform.py             env + gi init, X11 ctypes helpers   (~250)
-    ├── capture.py              XComposite/XRender capture          (~300)
-    ├── layer_shell.py          Wayland helper + IPC wrapper        (~460)
-    ├── config.py               settings load/save + migration      (~60)
-    ├── stats.py                --stats performance counters        (~95)
-    ├── thumbnail.py            per-client preview window           (~680)
-    ├── app.py                  detection + management window       (~510)
-    ├── settings_dialog.py      settings UI                         (~440)
-    ├── tray.py                 StatusNotifier tray icon            (~60)
-    └── hotkeys.py              XGrabKey client switching           (~185)
+    ├── platform.py             env + gi init, distro hints, X11 helpers (~440)
+    ├── capture.py              XComposite/XRender capture + LRU cache   (~410)
+    ├── layer_shell.py          shared Wayland daemon + binary IPC       (~1140)
+    ├── config.py               XDG settings load/save + migration       (~75)
+    ├── stats.py                --stats counters + combined RSS          (~130)
+    ├── thumbnail.py            per-client preview + X11/LS parity       (~1050)
+    ├── app.py                  detection, layouts, management window    (~835)
+    ├── settings_dialog.py      settings UI                              (~475)
+    ├── tray.py                 StatusNotifier tray icon                 (~65)
+    └── hotkeys.py              XGrabKey client switching                (~185)
 ```
 
 ## Module Breakdown
 
 ### `podsight.py`: entry point
 
-The **import order is a contract**: `from podsight_pkg import platform` must be the first package import, because `platform` sets `GDK_BACKEND` *before* gi loads GTK. Then `main()`:
+`handle_early_cli()` processes `-h`/`--help` and `-V`/`--version` before importing `platform` or `gi`, so CLI metadata flags run headless with zero startup banners. After that, the **import order is a contract**: `from podsight_pkg import platform` must be the first package import, because `platform` sets `GDK_BACKEND` *before* gi loads GTK. Then `main()`:
 
 - `GLib.set_prgname("podsight")` + `Gdk.set_program_class("podsight")`: makes `WM_CLASS = "podsight","podsight"` so Plasma's task manager matches the `.desktop` file (its `StartupWMClass=podsight`)
 - `Gtk.Window.set_default_icon_name("podsight")`: every window advertises the themed icon (titlebar/taskbar)
 - Creates the tray if available; wires `delete-event` so closing hides to tray only when the `close_to_tray` setting is on; `destroy` still quits
-- Keep-above is re-asserted on `map` and on a 4 s timer (a `window-state-event` handler would feed back into itself and freeze the UI on alt-tab)
+- Re-asserts keep-above on `map` and on a 4 s timer (a `window-state-event` handler would feed back into itself and freeze the UI on alt-tab)
+- Shuts down the shared layer-shell daemon cleanly in `finally` on exit
 
 ### `platform.py`: environment, gi, X11 helpers
 
-Import side effects, in order: Wayland session detection (forces `GDK_BACKEND=x11`; EVE runs via XWayland so capture works), a subprocess probe for `gtk-layer-shell` (tested under `GDK_BACKEND=wayland` with `GtkLayerShell.is_supported()` so GNOME Mutter is accurately rejected), then `gi.require_version` for Gtk/Wnck/GdkX11 with a friendly error naming the `dnf`/`apt`/`pacman` packages.
+Import side effects, in order: Wayland session detection (forces `GDK_BACKEND=x11`; EVE runs via XWayland so capture works), a subprocess probe for `gtk-layer-shell` (tested under `GDK_BACKEND=wayland` with `GtkLayerShell.is_supported()` so GNOME Mutter is accurately rejected), then `gi.require_version` for Gtk/Wnck/GdkX11 with a friendly error naming the `dnf`/`rpm-ostree`/`apt`/`pacman` packages.
 
-Also owns: CLI flags (`--debug`, IPC debug env vars), `SELF_PID`/`SCRIPT_BASENAME` (self-window exclusion, from `argv[0]`, since `__file__` would name the module), the shared `Display*`-keyed X11 error handler registry (`register_x_error_handler`), and the ctypes Xlib helpers:
+Also owns: CLI flags (`--debug`, IPC debug env vars), `SELF_PID`/`SCRIPT_BASENAME` (self-window exclusion, from `argv[0]`, since `__file__` would name the module), `is_ostree_fedora()` for atomic Fedora hints, the shared `Display*`-keyed X11 error handler registry (`register_x_error_handler`), and the ctypes Xlib helpers:
 
 - `_net_activate_window(xid)`: sends `_NET_ACTIVE_WINDOW` with source=1 (direct user action), which KWin honors despite focus-stealing prevention; re-maps withdrawn windows first; falls through `XSetInputFocus` and `WM_TAKE_FOCUS`
 - `_get_child_xids(parent)`: `XQueryTree`, used for the Wine "Fixed Window" case below
 
 ### `capture.py`: server-side capture
 
-Stateless module API: `capture.AVAILABLE` and `grab_scaled(xid, src_w, src_h, dst_w, dst_h) -> GdkPixbuf | None`.
+Stateless module API: `capture.AVAILABLE`, `grab_scaled_rgb(xid, src_w, src_h, dst_w, dst_h) -> (w, h, rowstride, bytes) | None`, `grab_scaled(...) -> GdkPixbuf | None`, `forget(xid)`, and `clear_dst_cache()`.
 
 Details worth knowing before touching it:
 
 - **Own display connection** registered with `platform.register_x_error_handler()` (shared across modules so `XSetErrorHandler` hooks never overwrite each other). A window can be destroyed between our request and the server processing it; `BadWindow`/`BadDrawable` set a flag instead of killing the process. The flag is checked after `XGetImage` (the only round trip, which surfaces earlier async errors).
-- **Caches:** redirected-XID set, per-XID `XRenderPictFormat` (from the window's visual), and one destination pixmap+picture per thumbnail size. Per-frame resources (named pixmap, source picture, XImage) are freed in a `finally`.
+- **Caches:** redirected-XID set and per-XID `XRenderPictFormat` (cleared by `forget(xid)` on window close), plus a bounded LRU cache (`_DST_CACHE_MAX = 4`) of destination pixmap+picture pairs that frees evicted server resources. Per-frame resources (named pixmap, source picture, XImage) are freed in a `finally`.
 - **Channel-order gotcha:** `XGetImage` on a *pixmap* reports zero RGB masks (masks come from a visual). Since the destination is always `PictStandardRGB24`, the default layout is BGRX little-endian; nonzero masks override.
 - **Contract:** any failure returns `None`; the caller's legacy path then runs. Never raise across this boundary.
 
 ### `thumbnail.py`: per-client preview
 
-One `Gtk.Window` per client (type hint UTILITY, skip-taskbar/pager, so thumbnails deliberately don't appear in the task manager). The capture tick runs on a `GLib` timer at **`PRIORITY_LOW`** so frame updates always yield to input events and IPC callbacks; this is what keeps the UI responsive with many clients.
+One `Gtk.Window` per client (type hint UTILITY, skip-taskbar/pager, so thumbnails deliberately do not appear in the task manager). The capture tick runs on a `GLib` timer at **`PRIORITY_LOW`** so frame updates always yield to input events and IPC callbacks; this is what keeps the UI responsive with many clients. Hidden thumbnails skip capture work completely until shown again.
 
-Tick order: minimized -> icon fallback; not viewable -> icon fallback; `capture.grab_scaled()`; on `None`, legacy `Gdk.pixbuf_get_from_window` + `scale_simple`. If the legacy path also yields nothing, the window may be a Wine **Fixed Window** whose content renders into a *child* XID: `_try_bind_child()` (rate-limited to once per second) walks `XQueryTree` children and rebinds capture to the topmost child with a real size.
+Tick order: hidden -> skip; minimized or not viewable -> cached icon fallback (scaled once per target size); in layer-shell mode, `capture.grab_scaled_rgb()` streams raw RGB directly to the daemon without creating an intermediate `GdkPixbuf`; in X11/XWayland mode, `capture.grab_scaled()`; on `None`, legacy `Gdk.pixbuf_get_from_window` + `scale_simple`. If the legacy path also yields nothing, the window may be a Wine **Fixed Window** whose content renders into a *child* XID: `_try_bind_child()` (rate-limited to once per second) walks `XQueryTree` children and rebinds capture to the topmost child with a real size.
 
-Also here: click/drag state machine (click-vs-drag threshold), unified `activate_client()` focus cascade shared by layer-shell and X11/XWayland paths, Ctrl+click minimize, hover zoom, position persistence (debounced saves), and the layer-shell delegation (`self._use_ls`).
+Also here: click/drag state machine (click-vs-drag threshold, Ctrl+click minimize on release across both paths), X11/XWayland `configure-event` drag-settle snapping + debounced position saves, unified `activate_client()` focus cascade, escaped live character-name overlays (`extract_char_name()` + `GLib.markup_escape_text()`), reusable single `CssProvider` for border updates, hover zoom with pixbuf rescaling before GTK window shrink, `apply_opacity()`, `set_always_on_top()`, and full cleanup in `_cleanup_resources()`.
 
-### `layer_shell.py`: Wayland OVERLAY display
+### `layer_shell.py`: shared Wayland OVERLAY daemon
 
-`_LAYER_SHELL_HELPER` is a Python script kept as a string; each thumbnail spawns it with `GDK_BACKEND=wayland`. It builds a GtkLayerShell OVERLAY window and exchanges newline-delimited commands: frames go down as base64 pixel data; `CLICK`/`ENTER`/`LEAVE`/`POS` come back. `_LayerShellDisplay` wraps one child process: writer with a queue (frames dropped if the pipe backs up rather than blocking the main loop), reader thread dispatching via `GLib.idle_add`. The helper uses `XQueryPointer` via ctypes because GDK3's Wayland "root" coordinates are wrong for layer-shell surfaces.
+`_LAYER_SHELL_HELPER` is a Python script run once per app session by `_LayerShellDaemon` under `GDK_BACKEND=wayland`. Each `_LayerShellDisplay` registers an XID-keyed OVERLAY window inside that shared helper. Control messages (`ADD`, `REMOVE`, `POS`, `SIZE`, `ACTIVE`, `OPACITY`, `TITLE`, `HOTKEY`, `PINNED`, `SNAP`, `RECTS`, `SHOW`, `HIDE`, `QUIT`) and length-prefixed binary frames (`BINFRAME`) flow over `stdin.buffer`; `_ProcSession` coalesces frames per XID in fair round-robin order so stale frames drop without starving siblings. Events (`CLICK`, `CTRL_CLICK`, `MCLICK`, `ENTER`, `LEAVE`, `POS`, `DRAGEND`) return over `stdout` and dispatch at `GLib.PRIORITY_HIGH`. Opacity uses an RGBA visual and `Gtk.Overlay.set_opacity()`. If the helper exits unexpectedly, `_LayerShellDaemon` restarts it with rate limiting and replays cached state for every active display.
 
 ### `app.py`: detection + management window
 
@@ -154,18 +162,18 @@ Client discovery is deliberately conservative (a wrong match once caused multi-c
 4. Reject transient titles (`untitled window`, bare `eve`); a name-changed watcher adds them once the character loads
 5. Last resort: accept on client-process cmdline markers (`exefile.exe`, `steam_app_8500`, ...)
 
-Wnck signals (`window-opened`/`closed`, `active-window-changed`) plus periodic rescans drive thumbnail lifecycle; the active-border poll runs at 150 ms while settling.
+Wnck signals (`window-opened`/`closed`, `active-window-changed`) plus periodic rescans drive thumbnail lifecycle; the active-border poll runs at 150 ms while settling. Also handles default-layout slot placement on startup, the inline save-layout reminder bar after user drags, `apply_settings_to_thumbnails()` for live Settings updates across both backends, and the info bar (`Session`, `Display`, `Capture`).
 
 ### `hotkeys.py`: client-switching hotkeys
 
 XGrabKey on the X/XWayland root (own display connection, GLib fd watch), grabbing every CapsLock/NumLock modifier variant. Cycling and the 1-9 direct keys resolve targets through `app._ordered_xids()`, which is **on-screen order**, the same source of truth the badges and thumbnail bars display. 250 ms debounce tames key auto-repeat; colliding grabs (existing desktop shortcuts) are reported per-combo and skipped. Scope is deliberately focus-only: sending input to clients violates CCP's EULA and is out of scope by design.
 
-Related machinery elsewhere: thumbnails expose `activate_client()` (the same cascade clicks use), pins live in `thumbnail.py` (middle-click, persisted per window name, enforced on both display paths), live grid/edge snapping runs inside the layer-shell helper (float accumulator to avoid quantization feedback; sibling rects pushed via the `RECTS` IPC message), and named layouts are position profiles in `app.py` applied in screen order.
+Related machinery elsewhere: thumbnails expose `activate_client()` (the same cascade clicks use), pins live in `thumbnail.py` (middle-click, persisted per window name, enforced on both display paths), live grid/edge snapping runs inside the layer-shell helper (float accumulator to avoid quantization feedback; sibling rects pushed via `RECTS`) and on drag-settle in X11/XWayland, and named layouts are position profiles in `app.py` applied in screen order.
 
 ### `config.py`, `stats.py`, `tray.py`
 
-- **config:** JSON at `~/.config/podsight/config.json`; defaults merged over file contents so new keys appear automatically. One-time migration *copies* (not moves) the old `eve-o-preview-linux` config.
-- **stats:** enabled by `--stats`; thumbnails register counter records, the tick records capture+scale ms, a 5 s GLib timer prints per-thumbnail achieved FPS, average capture time, and RSS (from `/proc/self/status`). Zero overhead when off (`STATS is None`).
+- **config:** JSON at `$XDG_CONFIG_HOME/podsight/config.json` (defaults to `~/.config/podsight/config.json`); defaults merged over file contents so new keys appear automatically. One-time migration *copies* (not moves) the old `eve-o-preview-linux` config.
+- **stats:** enabled by `--stats`; thumbnails register counter records, the tick records capture+scale ms, and a 5 s GLib timer prints per-thumbnail achieved FPS, average capture time, main-process RSS (`rss=`), deduplicated helper RSS (`helpers=`), and combined `total=` RSS from `/proc/<pid>/status`. Zero overhead when off (`STATS is None`).
 - **tray:** StatusNotifier via AyatanaAppIndicator3; `TRAY_AVAILABLE=False` if the typelib is absent, and the two tray settings grey out with an install hint. The tray owns no state: Show/Hide toggles the management window, Quit calls `Gtk.main_quit`.
 
 ## Key Design Decisions
@@ -199,23 +207,29 @@ No pip installs; standard library only beyond GObject introspection.
 ## Debug & Diagnostics
 
 ```bash
+podsight --version   # print version and exit (headless)
+podsight --help      # print CLI usage and exit (headless)
 podsight --debug     # per-frame capture diagnostics
-podsight --stats     # per-thumbnail FPS / capture ms / RSS every 5 s (stderr)
+podsight --stats     # per-thumbnail FPS / capture ms / total RSS every 5 s (stderr)
 PODSIGHT_IPC_DEBUG=1 podsight   # layer-shell IPC message tracing
 ```
 
-Menu launches log to `~/.local/state/podsight/podsight.log` (rotated at ~1 MB).
+Menu launches log to `$XDG_STATE_HOME/podsight/podsight.log` (default `~/.local/state/podsight/podsight.log`, rotated at ~1 MB).
 
-## Installed Layout (install.sh)
+## Installed Layout
+
+Per-user (`install.sh`, XDG paths):
 
 | Path | Contents |
 |---|---|
-| `~/.local/share/podsight/` | application files |
+| `$XDG_DATA_HOME/podsight/` (`~/.local/share/podsight/`) | application files |
 | `~/.local/bin/podsight` | launcher wrapper (logging + rotation) |
-| `~/.local/share/applications/podsight.desktop` | menu entry (absolute Exec path substituted at install time) |
-| `~/.local/share/icons/hicolor/scalable/apps/podsight.svg` | icon |
-| `~/.config/podsight/` | settings (survives uninstall) |
-| `~/.local/state/podsight/` | logs (survives uninstall) |
+| `$XDG_DATA_HOME/applications/podsight.desktop` | menu entry (absolute Exec path substituted at install time) |
+| `$XDG_DATA_HOME/icons/hicolor/scalable/apps/podsight.svg` | icon |
+| `$XDG_CONFIG_HOME/podsight/` (`~/.config/podsight/`) | settings (survives uninstall) |
+| `$XDG_STATE_HOME/podsight/` (`~/.local/state/podsight/`) | logs (survives uninstall) |
+
+System packages (`.deb`, `.rpm`, `PKGBUILD`) install the same files under `/usr/share/podsight/`, `/usr/bin/podsight`, `/usr/share/applications/podsight.desktop`, `/usr/share/icons/hicolor/scalable/apps/podsight.svg`, and `/usr/share/metainfo/io.github.arsin305.podsight.metainfo.xml`.
 
 ## Contributing Notes
 

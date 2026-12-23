@@ -5,7 +5,10 @@ StatusNotifier D-Bus protocol; AyatanaAppIndicator is the maintained GTK3
 binding for it. If the typelib is missing, TRAY_AVAILABLE stays False and
 the app runs exactly as before — tray settings become inert.
 
-Fedora package: libayatana-appindicator-gtk3
+Packages:
+  Fedora:        libayatana-appindicator-gtk3
+  Ubuntu/Debian: gir1.2-ayatanaappindicator3-0.1
+  Arch:          libayatana-appindicator
 """
 from . import platform  # noqa: F401 — env/gi setup must run first
 import gi
