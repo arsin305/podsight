@@ -13,7 +13,7 @@ import time
 
 from . import platform  # noqa: F401 — env/gi setup must run first
 from .platform import IPC_DEBUG
-from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
+from gi.repository import GLib
 
 # ---------------------------------------------------------------------------
 # gtk-layer-shell shared helper daemon script
@@ -26,6 +26,7 @@ from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
 #   POS <xid> <x> <y>\n
 #   SIZE <xid> <w> <h>\n
 #   ACTIVE <xid> <0|1> <color>\n
+#   OPACITY <xid> <alpha>\n
 #   TITLE <xid> [text]\n
 #   HOTKEY <xid> [text]\n
 #   PINNED <xid> <0|1>\n
@@ -49,6 +50,12 @@ import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('GtkLayerShell', '0.1')
 from gi.repository import Gtk, Gdk, GdkPixbuf, GtkLayerShell, GLib
+
+try:
+    import cairo as _cairo
+    _OP_SOURCE = _cairo.OPERATOR_SOURCE
+except Exception:
+    _OP_SOURCE = 1
 
 _LBL_CSS = Gtk.CssProvider()
 _LBL_CSS.load_from_data(
@@ -77,6 +84,15 @@ class _Thumb(Gtk.Window):
         GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.TOP, True)
         GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.NONE)
         self.set_decorated(False)
+
+        self._opacity = 1.0
+        self._rgba_enabled = False
+        visual = self.get_screen().get_rgba_visual()
+        if visual is not None:
+            self.set_visual(visual)
+            self.set_app_paintable(True)
+            self._rgba_enabled = True
+            self.connect("draw", self._draw_bg)
 
         # Overlay: image + character name label
         self._ov = Gtk.Overlay()
@@ -191,6 +207,27 @@ class _Thumb(Gtk.Window):
     def set_active(self, is_active, color):
         self._border_color = color if is_active else None
         self.queue_draw()
+
+    def set_opacity_val(self, alpha):
+        alpha = max(0.2, min(1.0, float(alpha)))
+        self._opacity = alpha
+        if self._rgba_enabled:
+            self._ov.set_opacity(alpha)
+        else:
+            try:
+                super().set_opacity(alpha)
+            except Exception:
+                pass
+        self.queue_draw()
+
+    def _draw_bg(self, _w, cr):
+        if self._rgba_enabled:
+            cr.save()
+            cr.set_operator(_OP_SOURCE)
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.0)
+            cr.paint()
+            cr.restore()
+        return False
 
     def set_title(self, title):
         if title:
@@ -476,6 +513,10 @@ def _reader():
                 parts = rest.split(" ")
                 if len(parts) == 3:
                     GLib.idle_add(_cmd_call, parts[0], "set_active", parts[1] == "1", parts[2])
+            elif cmd == "OPACITY":
+                parts = rest.split(" ")
+                if len(parts) == 2:
+                    GLib.idle_add(_cmd_call, parts[0], "set_opacity_val", float(parts[1]))
             elif cmd == "TITLE":
                 xid, _, text = rest.partition(" ")
                 if xid:
@@ -939,6 +980,7 @@ class _LayerShellDisplay:
         self._visible = False
         self._is_active = False
         self._active_color = "#00FF00"
+        self._opacity = 1.0
         self._title = ""
         self._hotkey = ""
         self._pinned = False
@@ -998,6 +1040,7 @@ class _LayerShellDisplay:
             session.send_ctrl(
                 f"ACTIVE {self._xid} 1 {self._active_color}\n".encode("utf-8")
             )
+        session.send_ctrl(f"OPACITY {self._xid} {self._opacity:.2f}\n".encode("utf-8"))
         if self._visible:
             session.send_ctrl(f"SHOW {self._xid}\n".encode("utf-8"))
 
@@ -1035,6 +1078,12 @@ class _LayerShellDisplay:
         self._daemon.send_ctrl(
             f"ACTIVE {self._xid} {'1' if self._is_active else '0'} {color}"
         )
+
+    def set_opacity(self, alpha):
+        if self._destroyed:
+            return
+        self._opacity = max(0.2, min(1.0, float(alpha)))
+        self._daemon.send_ctrl(f"OPACITY {self._xid} {self._opacity:.2f}")
 
     def send_title(self, title):
         if self._destroyed:

@@ -9,6 +9,20 @@ from . import capture
 from .stats import STATS, _Stats
 from gi.repository import Gtk, Gdk, GdkPixbuf, Wnck, GLib, GdkX11
 
+
+def extract_char_name(raw_title):
+    """Extract the character name from an EVE window title."""
+    raw = (raw_title or "").strip()
+    if not raw:
+        return ""
+    if " - " in raw:
+        char_name = raw.split(" - ", 1)[1]
+        if "[" in char_name:
+            char_name = char_name.split("[")[0]
+        return char_name.strip()
+    return raw
+
+
 class ThumbnailWindow(Gtk.Window):
     def toggle_pin(self):
         """Middle-click handler: lock/unlock this thumbnail against drags."""
@@ -257,6 +271,8 @@ class ThumbnailWindow(Gtk.Window):
         self._destroyed = False
         self._ls_save_timer = None
         self._ls_leave_timer = None
+        self._x11_snap_timer = None
+        self._suppress_x11_snap_until = 0.0
         self._title_poll_id = None
         self._name_changed_hid = None
         self._fallback_icon_key = None
@@ -310,28 +326,16 @@ class ThumbnailWindow(Gtk.Window):
         # Apply initial border style
         self._update_border_style()
 
-        # Always create the label for character name
+        # Always attach the character name label so toggling show_overlay works
+        # live regardless of its startup value.
         self.label = Gtk.Label()
-        title = self.wnck_window.get_name() or "EVE"
-        # Extract character name from window title (format: "EVE - Character Name")
-        if " - " in title:
-            char_name = title.split(" - ", 1)[1]
-            # Remove any trailing parts like " [Omega]" or similar
-            if "[" in char_name:
-                char_name = char_name.split("[")[0].strip()
-            title = char_name
-        self.label.set_markup(f"<b>{title}</b>")
         self.label.set_halign(Gtk.Align.CENTER)
         self.label.set_valign(Gtk.Align.START)
         css = Gtk.CssProvider()
         css.load_from_data(b"label { background: rgba(0,0,0,0.7); color: white; padding: 6px 10px; margin: 6px; border-radius: 3px; font-size: 11px; }")
         self.label.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        
-        if self.config.settings.get("show_overlay", True):
-            self.overlay.add_overlay(self.label)
-        else:
-            self.label.set_no_show_all(True)
-            self.label.hide()
+        self.label.set_no_show_all(True)
+        self.overlay.add_overlay(self.label)
 
         # Bottom hotkey bar (X11 path; the layer-shell path draws its own).
         self.hotkey_label = Gtk.Label()
@@ -364,6 +368,7 @@ class ThumbnailWindow(Gtk.Window):
 
         # click/drag logic
         self._press_pos = None
+        self._ctrl_press = False
         self._dragging = False
         self._drag_threshold = 6
 
@@ -379,6 +384,8 @@ class ThumbnailWindow(Gtk.Window):
         self.connect("motion-notify-event", self._on_motion)
         self.connect("enter-notify-event", self._on_mouse_enter)
         self.connect("leave-notify-event", self._on_mouse_leave)
+        if not self._use_ls:
+            self.connect("configure-event", self._on_configure_event)
         self.connect("destroy", self._on_destroy)
 
         # restore position
@@ -446,42 +453,33 @@ class ThumbnailWindow(Gtk.Window):
                 xid=ls_xid,
             )
 
-            def _send_title():
-                if not self._ls or not self.config.settings.get("show_overlay", True):
-                    return
-                raw = self.wnck_window.get_name() or ""
-                # EVE window title format: "EVE - CharacterName" or just "EVE"
-                # Extract everything after the first " - "
-                if " - " in raw:
-                    title = raw.split(" - ", 1)[1].split("[")[0].strip()
-                else:
-                    title = raw
-                self._ls.send_title(title)
-
-            _send_title()
             if getattr(self, "_hotkey_text", ""):
                 self._ls.set_hotkey(self._hotkey_text)
             if self.pinned:
                 self._ls.set_pinned(True)
             self.apply_snap_settings()
-            # Update label whenever EVE finishes loading the character.
-            self._name_changed_hid = self.wnck_window.connect(
-                "name-changed", lambda *_: _send_title()
-            )
-            # Fallback poll: EVE may update its title AFTER name-changed fires
-            # (or not fire it at all on some Wine versions). Retry for 60s.
-            _poll_count = [0]
-            def _poll_title():
-                if self._destroyed or not self._ls:
-                    self._title_poll_id = None
-                    return False
-                _poll_count[0] += 1
-                _send_title()
-                if _poll_count[0] >= 20:
-                    self._title_poll_id = None
-                    return False
-                return True  # stop after 20 * 3s = 60s
-            self._title_poll_id = GLib.timeout_add(3000, _poll_title)
+
+        self.refresh_title_overlay()
+        self.apply_opacity()
+        # Update title overlay whenever EVE finishes loading the character,
+        # on both X11/XWayland and Wayland layer-shell paths.
+        self._name_changed_hid = self.wnck_window.connect(
+            "name-changed", lambda *_: self.refresh_title_overlay()
+        )
+        # Fallback poll: EVE may update its title AFTER name-changed fires
+        # (or not fire it at all on some Wine versions). Retry for 60s.
+        _poll_count = [0]
+        def _poll_title():
+            if self._destroyed or (self._use_ls and not self._ls):
+                self._title_poll_id = None
+                return False
+            _poll_count[0] += 1
+            self.refresh_title_overlay()
+            if _poll_count[0] >= 20:
+                self._title_poll_id = None
+                return False
+            return True  # stop after 20 * 3s = 60s
+        self._title_poll_id = GLib.timeout_add(3000, _poll_title)
 
     # ------------------------------------------------------------------
     # Layer-shell delegation — override GTK.Window methods so callers
@@ -522,12 +520,60 @@ class ThumbnailWindow(Gtk.Window):
         else:
             super().hide()
 
+    def refresh_title_overlay(self):
+        """Sync character name overlay with current title and show_overlay setting."""
+        show = bool(self.config.settings.get("show_overlay", True))
+        raw = ""
+        try:
+            raw = self.wnck_window.get_name() or ""
+        except Exception:
+            pass
+        title = extract_char_name(raw)
+        if not title and not self._use_ls:
+            title = "EVE"
+        if self._use_ls:
+            if self._ls:
+                self._ls.send_title(title if show else "")
+        else:
+            if show and title:
+                escaped = GLib.markup_escape_text(title)
+                self.label.set_markup(f"<b>{escaped}</b>")
+                self.label.show()
+            else:
+                self.label.hide()
+
+    def apply_opacity(self, is_active=None):
+        """Apply configured opacity on either display path (active stays opaque)."""
+        if is_active is None:
+            is_active = self.is_active
+        alpha = 1.0 if is_active else float(self.config.settings.get("opacity", 0.95))
+        alpha = max(0.2, min(1.0, alpha))
+        if self._use_ls:
+            if self._ls:
+                self._ls.set_opacity(alpha)
+        else:
+            try:
+                self.set_opacity(alpha)
+            except Exception:
+                pass
+
+    def set_always_on_top(self, above):
+        """Update always-on-top preference live (X11/XWayland path)."""
+        self._always_on_top = bool(above)
+        if not self._use_ls:
+            try:
+                super().set_keep_above(self._always_on_top)
+            except Exception:
+                pass
+
     def move(self, x, y):
+        x, y = int(x), int(y)
         self._ls_x, self._ls_y = x, y
         if self._use_ls:
             if self._ls:
                 self._ls.set_pos(x, y)
         else:
+            self._suppress_x11_snap_until = time.monotonic() + 0.4
             super().move(x, y)
 
     def resize(self, w, h):
@@ -539,6 +585,7 @@ class ThumbnailWindow(Gtk.Window):
             if self._ls:
                 self._ls.set_size(w, h)
         else:
+            self._suppress_x11_snap_until = time.monotonic() + 0.25
             # GTK3 clamps Gtk.Window.resize() to the child's current minimum
             # size request. Rescale the displayed pixbuf to (w, h) first so
             # shrinking after hover-zoom or Settings changes actually shrinks
@@ -591,6 +638,7 @@ class ThumbnailWindow(Gtk.Window):
         self._cancel_timer("update_id")
         self._cancel_timer("_ls_save_timer")
         self._cancel_timer("_ls_leave_timer")
+        self._cancel_timer("_x11_snap_timer")
         self._cancel_timer("_title_poll_id")
 
         if self._name_changed_hid:
@@ -624,14 +672,68 @@ class ThumbnailWindow(Gtk.Window):
         self._cleanup_resources()
         super().destroy()
 
+    def _schedule_pos_save(self):
+        """Debounce position writes to config.json on either display path."""
+        if getattr(self, '_ls_save_timer', None):
+            GLib.source_remove(self._ls_save_timer)
+        self._ls_save_timer = GLib.timeout_add(400, self._save_ls_pos)
+
     def _on_ls_pos(self, x, y):
         """Called when the layer-shell subprocess reports a drag-move."""
         self._ls_x, self._ls_y = x, y
         # Debounce config saves: writing JSON on every motion event blocks the
         # GLib main loop and causes frame drops / visual stutter during drag.
-        if hasattr(self, '_ls_save_timer') and self._ls_save_timer:
-            GLib.source_remove(self._ls_save_timer)
-        self._ls_save_timer = GLib.timeout_add(400, self._save_ls_pos)
+        self._schedule_pos_save()
+
+    def _is_drag_button_held(self):
+        """Return True if left or right mouse button is still pressed."""
+        try:
+            gdk_win = self.get_window()
+            if not gdk_win:
+                return False
+            display = gdk_win.get_display()
+            seat = display.get_default_seat() if display else None
+            pointer = seat.get_pointer() if seat else None
+            if not pointer:
+                return False
+            _w, _x, _y, mask = gdk_win.get_device_position(pointer)
+            return bool(mask & (Gdk.ModifierType.BUTTON1_MASK | Gdk.ModifierType.BUTTON3_MASK))
+        except Exception:
+            return False
+
+    def _on_configure_event(self, _widget, event):
+        """Track X11/XWayland WM drags and schedule snap + save once settled."""
+        if self._use_ls or self._destroyed or self._hidden:
+            return False
+        x, y = int(event.x), int(event.y)
+        if (x, y) == (self._ls_x, self._ls_y):
+            return False
+        self._ls_x, self._ls_y = x, y
+        if time.monotonic() < getattr(self, "_suppress_x11_snap_until", 0.0):
+            return False
+        self._cancel_timer("_x11_snap_timer")
+        self._x11_snap_timer = GLib.timeout_add(150, self._on_x11_move_settled)
+        return False
+
+    def _on_x11_move_settled(self):
+        """Apply grid/edge snapping and persist position after an X11/XWayland drag."""
+        if self._destroyed or self._use_ls:
+            self._x11_snap_timer = None
+            return False
+        if self._is_drag_button_held():
+            return True  # wait until the user releases the drag button
+        self._x11_snap_timer = None
+        try:
+            x, y = self.get_position()
+        except Exception:
+            x, y = self._ls_x, self._ls_y
+        nx, ny = self._snap_position(x, y)
+        if (nx, ny) != (x, y):
+            self.move(nx, ny)
+        else:
+            self._ls_x, self._ls_y = int(x), int(y)
+        self._schedule_pos_save()
+        return False
 
     def _save_ls_pos(self):
         self._ls_save_timer = None
@@ -866,9 +968,9 @@ class ThumbnailWindow(Gtk.Window):
             """
         self._border_css.load_from_data(css_data)
 
-    def set_active_state(self, is_active):
-        """Set whether this thumbnail represents the active window"""
-        if self.is_active != is_active:
+    def set_active_state(self, is_active, force=False):
+        """Set whether this thumbnail represents the active window."""
+        if self.is_active != is_active or force:
             self.is_active = is_active
             if self._use_ls:
                 if self._ls:
@@ -877,19 +979,19 @@ class ThumbnailWindow(Gtk.Window):
             else:
                 self._update_border_style()
 
+    def refresh_border_style(self):
+        """Re-apply border color immediately on either display path."""
+        self.set_active_state(self.is_active, force=True)
+
     def _on_button_press(self, _w, event):
         if event.button == 1:
-            if event.state & Gdk.ModifierType.CONTROL_MASK:
-                try:
-                    self.wnck_window.minimize()
-                except Exception:
-                    pass
-                return True
+            self._ctrl_press = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
             self._press_pos = (event.x_root, event.y_root, event.time)
             self._dragging = False
             return True
         if event.button == 3:
             if not self.pinned:
+                self._suppress_x11_snap_until = 0.0
                 self.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
             return True
         if event.button == 2:
@@ -906,15 +1008,25 @@ class ThumbnailWindow(Gtk.Window):
             return False
         if not self._dragging and (dx > self._drag_threshold or dy > self._drag_threshold):
             self._dragging = True
-            self.begin_move_drag(1, int(self._press_pos[0]), int(self._press_pos[1]), int(self._press_pos[2]))
+            px, py, ptime = self._press_pos
+            self._press_pos = None
+            self._suppress_x11_snap_until = 0.0
+            self.begin_move_drag(1, int(px), int(py), int(ptime))
             return True
         return False
 
     def _on_button_release(self, _w, event):
         if event.button == 1:
             if not self._dragging:
-                self.activate_client(debounce=True)
+                if self._ctrl_press:
+                    try:
+                        self.wnck_window.minimize()
+                    except Exception:
+                        pass
+                else:
+                    self.activate_client(debounce=True)
             self._press_pos = None
+            self._ctrl_press = False
             self._dragging = False
             return True
         return False

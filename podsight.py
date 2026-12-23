@@ -2,23 +2,59 @@
 """PodSight — live thumbnail previews for multiboxing EVE Online on Linux.
 
 Flags:
-  --debug   per-frame capture diagnostics
-  --stats   performance counters every 5s on stderr
+  --debug        per-frame capture diagnostics
+  --stats        performance counters every 5s on stderr
+  -V, --version  print version and exit
+  -h, --help     show this help and exit
 """
 import os
-# platform import MUST come first: it sets GDK_BACKEND before gi loads.
-from podsight_pkg import platform
+import sys
 from podsight_pkg import __version__
-from podsight_pkg.app import EVEOPreview
-from podsight_pkg.stats import STATS
-from podsight_pkg.platform import _WAYLAND_SESSION, _format_hint_lines
-from podsight_pkg import tray
-from podsight_pkg import hotkeys
-from podsight_pkg import layer_shell
-from gi.repository import Gtk, Gdk, Wnck, GLib
 
 
-def main():
+def handle_early_cli(argv=None):
+    """Handle --help and --version before loading GTK or probing Wayland.
+
+    Returns an exit code (0) if handled, or None to continue launching.
+    """
+    args = sys.argv[1:] if argv is None else list(argv)
+    if "-h" in args or "--help" in args:
+        print(
+            f"PodSight {__version__} - live thumbnail previews for EVE Online on Linux\n"
+            "\n"
+            "Usage: podsight [OPTIONS]\n"
+            "\n"
+            "Options:\n"
+            "  --debug        per-frame capture diagnostics\n"
+            "  --stats        performance counters every 5s on stderr\n"
+            "  -V, --version  print version and exit\n"
+            "  -h, --help     show this help and exit\n"
+            "\n"
+            "Environment:\n"
+            "  PODSIGHT_IPC_DEBUG=1  trace Wayland layer-shell IPC messages"
+        )
+        return 0
+    if "-V" in args or "--version" in args:
+        print(f"PodSight {__version__}")
+        return 0
+    return None
+
+
+def main(argv=None):
+    rc = handle_early_cli(argv)
+    if rc is not None:
+        return rc
+
+    # platform import MUST come first: it sets GDK_BACKEND before gi loads.
+    from podsight_pkg import platform  # noqa: F401
+    from podsight_pkg.app import EVEOPreview
+    from podsight_pkg.stats import STATS
+    from podsight_pkg.platform import _WAYLAND_SESSION, _format_hint_lines
+    from podsight_pkg import tray
+    from podsight_pkg import hotkeys
+    from podsight_pkg import layer_shell
+    from gi.repository import Gtk, Gdk, Wnck, GLib
+
     # Identify ourselves to the window manager: WM_CLASS becomes "podsight"
     # and every window advertises the themed icon, so KDE's taskbar and
     # alt-tab show our icon instead of a generic one.
@@ -99,4 +135,4 @@ def main():
         layer_shell.shutdown_daemon(wait=True)
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main() or 0)

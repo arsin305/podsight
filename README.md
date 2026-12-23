@@ -52,7 +52,7 @@ Tested on Fedora 44 (KDE Plasma 6 Wayland + `gtk-layer-shell`) and Ubuntu 26.04 
 
 ### 1. System packages
 
-**Fedora / RHEL**
+**Fedora / RHEL** (on immutable variants like Bazzite, Silverblue, or Kinoite, replace `sudo dnf install` with `rpm-ostree install`)
 ```bash
 sudo dnf install python3 python3-gobject gtk3 libwnck3
 
@@ -81,13 +81,31 @@ sudo pacman -S wmctrl xdotool gtk-layer-shell libayatana-appindicator
 
 ### 2. Install PodSight
 
+**Per-user install (no `sudo`):**
 ```bash
 git clone https://github.com/arsin305/podsight.git
 cd podsight
 ./install.sh
 ```
 
-`install.sh` is per-user (no `sudo`). It copies the app to `~/.local/share/podsight/`, adds a desktop menu entry, and creates `~/.local/bin/podsight` (logs go to `~/.local/state/podsight/podsight.log`). Remove everything with `./uninstall.sh`.
+`install.sh` respects `XDG_DATA_HOME` (default `~/.local/share/podsight/`), adds a desktop menu entry and icon, and creates `~/.local/bin/podsight` (menu launches log to `$XDG_STATE_HOME/podsight/podsight.log`). Remove everything with `./uninstall.sh`.
+
+**Native packages and AppImage (build from a checkout):**
+```bash
+# Debian / Ubuntu (.deb)
+./packaging/deb/build-deb.sh
+sudo apt install ./dist/podsight_*_all.deb
+
+# Fedora / RHEL (.rpm, requires rpm-build)
+./packaging/rpm/build-rpm.sh
+sudo dnf install ./dist/podsight-*.noarch.rpm
+
+# Arch Linux (PKGBUILD for makepkg / AUR)
+# See packaging/arch/PKGBUILD
+
+# Portable AppImage (uses host Python 3, GTK 3, and libwnck; requires appimagetool)
+./packaging/appimage/build-appimage.sh
+```
 
 To run straight from the checkout without installing:
 
@@ -109,7 +127,7 @@ python3 podsight.py
 
 ## Configuration
 
-Settings live in `~/.config/podsight/config.json` (migrated automatically from `~/.config/eve-o-preview-linux/` on first run) and can be changed from the gear icon in the management window.
+Settings live in `$XDG_CONFIG_HOME/podsight/config.json` (defaults to `~/.config/podsight/config.json`, migrated automatically from `eve-o-preview-linux/config.json` on first run) and can be changed from the gear icon in the management window. Display and behavior changes (including overlays, hotkey labels, opacity, active border color, and always-on-top) apply live on both X11/XWayland and Wayland layer-shell.
 
 | Setting | Default | Notes |
 |---|---|---|
@@ -129,17 +147,19 @@ Settings live in `~/.config/podsight/config.json` (migrated automatically from `
 
 EVE Online runs under Wine/Proton, so its windows are XWayland windows even on a Wayland desktop. PodSight discovers clients through `libwnck` (matching `EVE - <Character>` titles and process command lines while filtering out the launcher) and captures them using `XComposite` + `XRender`. Scaling happens on the X server so only thumbnail-sized frames (~250 KB) cross the socket instead of full-resolution frames (~8 MB). If those extensions are unavailable, capture falls back to `Gdk.pixbuf_get_from_window()`.
 
-On Wayland compositors that implement `zwlr_layer_shell_v1` (KDE Plasma, Sway, Hyprland), thumbnails render in `GDK_BACKEND=wayland` layer-shell OVERLAY surfaces so they stay above fullscreen EVE windows. On X11 and GNOME Wayland (Mutter does not implement layer-shell), thumbnails render as always-on-top X11/XWayland windows.
+On Wayland compositors that implement `zwlr_layer_shell_v1` (KDE Plasma, Sway, Hyprland), thumbnails render inside a single shared `GDK_BACKEND=wayland` layer-shell OVERLAY helper daemon over length-prefixed binary RGB frames, keeping them above fullscreen EVE windows with minimal overhead. On X11 and GNOME Wayland (Mutter does not implement layer-shell), thumbnails render as always-on-top X11/XWayland windows.
 
 For a deeper look at the modules, see [CODE_WALKTHROUGH.md](CODE_WALKTHROUGH.md).
 
 ## Performance and debugging
 
-Measured on Fedora KDE (3 clients at 25 FPS): ~2-3 ms capture time, ~70 MB main-process RSS. Measured on Ubuntu GNOME (2 clients at 10 FPS): ~1-2 ms capture time, ~80 MB RSS.
+Measured on Ubuntu GNOME (2 clients at 15 FPS): ~1 to 2 ms capture avg, ~73 to 78 MB total RSS. Measured on Fedora KDE (3 clients at 25 FPS): ~2 to 3 ms capture avg, shared helper daemon with combined `rss=`, `helpers=`, and `total=` reporting via `--stats`.
 
 ```bash
+python3 podsight.py --version             # print version and exit
+python3 podsight.py --help                # show CLI flags and exit
 python3 podsight.py --debug               # per-frame capture diagnostics
-python3 podsight.py --stats               # FPS, capture latency, and RSS every 5 s
+python3 podsight.py --stats               # FPS, capture latency, and total RSS every 5 s
 PODSIGHT_IPC_DEBUG=1 python3 podsight.py  # trace layer-shell IPC messages
 ```
 

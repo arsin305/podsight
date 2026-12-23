@@ -1,0 +1,47 @@
+# Maintainer: arsin305 <90162869+arsin305@users.noreply.github.com>
+# Update checksums before publishing a tagged AUR release with: updpkgsums
+pkgname=podsight
+pkgver=0.8.0
+pkgrel=1
+pkgdesc='Live thumbnail previews for multiboxing EVE Online on Linux'
+arch=('any')
+url='https://github.com/arsin305/podsight'
+license=('MIT')
+depends=(
+    'python'
+    'python-gobject'
+    'gtk3'
+    'libwnck3'
+)
+optdepends=(
+    'wmctrl: improved click-to-focus reliability'
+    'xdotool: improved click-to-focus reliability on XWayland'
+    'gtk-layer-shell: Wayland overlay support above fullscreen clients on KDE/wlroots'
+    'libayatana-appindicator: system tray icon'
+)
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+    cd "${srcdir}/${pkgname}-${pkgver}"
+
+    install -dm755 "${pkgdir}/usr/share/podsight/podsight_pkg"
+    install -Dm644 podsight.py "${pkgdir}/usr/share/podsight/podsight.py"
+    install -Dm644 podsight_pkg/*.py "${pkgdir}/usr/share/podsight/podsight_pkg/"
+    install -Dm755 packaging/podsight-launcher.sh "${pkgdir}/usr/bin/podsight"
+
+    install -Dm644 assets/podsight.svg \
+        "${pkgdir}/usr/share/icons/hicolor/scalable/apps/podsight.svg"
+    install -Dm644 assets/podsight.metainfo.xml \
+        "${pkgdir}/usr/share/metainfo/io.github.arsin305.podsight.metainfo.xml"
+
+    install -dm755 "${pkgdir}/usr/share/applications"
+    python3 -c '
+import pathlib, sys
+src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+dst.write_text(src.read_text(encoding="utf-8").replace("@LAUNCHER@", "/usr/bin/podsight"), encoding="utf-8")
+' assets/podsight.desktop "${pkgdir}/usr/share/applications/podsight.desktop"
+    chmod 644 "${pkgdir}/usr/share/applications/podsight.desktop"
+
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

@@ -50,17 +50,30 @@ _DISTRO_LABELS = (
 )
 
 
+_ATOMIC_FEDORA_IDS = (
+    "bazzite", "silverblue", "kinoite", "sericea",
+    "onyx", "sway-atomic", "aurora", "bluefin",
+)
+
+
+def _read_os_release(os_release_text=None):
+    if os_release_text is not None:
+        return os_release_text
+    try:
+        with open("/etc/os-release", "r", encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
 def detect_distro_family(os_release_text=None):
     """Return 'fedora', 'debian', 'arch', or None based on /etc/os-release."""
-    if os_release_text is None:
-        try:
-            with open("/etc/os-release", "r", encoding="utf-8") as f:
-                os_release_text = f.read()
-        except OSError:
-            return None
+    text = _read_os_release(os_release_text)
+    if not text:
+        return None
 
     tokens = []
-    for raw in os_release_text.splitlines():
+    for raw in text.splitlines():
         line = raw.strip()
         if line.startswith(("ID=", "ID_LIKE=")):
             _, val = line.split("=", 1)
@@ -77,12 +90,34 @@ def detect_distro_family(os_release_text=None):
     return None
 
 
-def install_hint(feature, family=None):
+def is_ostree_fedora(os_release_text=None, ostree_booted_path="/run/ostree-booted"):
+    """Return True on immutable Fedora/ostree desktops (Bazzite, Silverblue, Kinoite)."""
+    if os_release_text is None and os.path.exists(ostree_booted_path):
+        return detect_distro_family() == "fedora"
+    text = _read_os_release(os_release_text)
+    if not text:
+        return False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith(("ID=", "VARIANT_ID=")):
+            _, val = line.split("=", 1)
+            val = val.strip().strip('"').strip("'").lower()
+            if val in _ATOMIC_FEDORA_IDS:
+                return True
+    return False
+
+
+def install_hint(feature, family=None, atomic=None):
     """Return a distro-specific package install command (or all 3 if unknown)."""
     cmds = _INSTALL_COMMANDS.get(feature, {})
     fam = family if family is not None else detect_distro_family()
     if fam in cmds:
-        return cmds[fam]
+        cmd = cmds[fam]
+        if fam == "fedora":
+            use_atomic = is_ostree_fedora() if (atomic is None and family is None) else bool(atomic)
+            if use_atomic and cmd.startswith("sudo dnf install "):
+                return "rpm-ostree install " + cmd[len("sudo dnf install "):]
+        return cmd
     return "\n".join(
         f"  {label}: {cmds[key]}"
         for key, label in _DISTRO_LABELS
@@ -102,8 +137,7 @@ _IS_GNOME_DESKTOP = "gnome" in os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
 
 # Wayland detection: if running under Wayland, force GDK to use the X11/XWayland
 # backend. EVE Online on Linux always runs through Wine/Proton -> XWayland, so
-# window capture via GdkX11 works correctly. Native Wayland capture requires
-# PipeWire (Phase 2).
+# window capture via XComposite/XRender and GdkX11 works normally.
 _WAYLAND_SESSION = bool(os.environ.get("WAYLAND_DISPLAY") or
                         os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland")
 if _WAYLAND_SESSION:

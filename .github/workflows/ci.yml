@@ -11,13 +11,80 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install GTK3 and libwnck bindings
+      - name: Install GTK3, libwnck, and metadata validators
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 gir1.2-wnck-3.0
+          sudo apt-get install -y \
+            python3-gi gir1.2-gtk-3.0 gir1.2-wnck-3.0 \
+            desktop-file-utils appstream
 
-      - name: Syntax check
-        run: python3 -m py_compile podsight.py podsight_pkg/*.py tests/*.py
+      - name: Syntax check (Python and shell)
+        run: |
+          python3 -m py_compile podsight.py podsight_pkg/*.py tests/*.py
+          bash -n install.sh uninstall.sh \
+            packaging/podsight-launcher.sh \
+            packaging/deb/build-deb.sh \
+            packaging/rpm/build-rpm.sh \
+            packaging/arch/PKGBUILD \
+            packaging/appimage/AppRun \
+            packaging/appimage/build-appimage.sh
+
+      - name: Validate AppStream metainfo
+        run: appstreamcli validate --no-net assets/podsight.metainfo.xml
 
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v
+
+  package-deb:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build .deb package
+        run: ./packaging/deb/build-deb.sh
+
+      - name: Install and smoke-test .deb package
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y desktop-file-utils appstream ./dist/podsight_*_all.deb
+          /usr/bin/podsight --version
+          /usr/bin/podsight --help
+          desktop-file-validate /usr/share/applications/podsight.desktop
+          appstreamcli validate --no-net /usr/share/metainfo/io.github.arsin305.podsight.metainfo.xml
+          sudo apt-get remove -y podsight
+
+  package-rpm:
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install RPM build tools
+        run: dnf install -y rpm-build python3 desktop-file-utils appstream
+
+      - name: Build and smoke-test .rpm package
+        run: |
+          ./packaging/rpm/build-rpm.sh
+          rpm -qlp dist/podsight-*.noarch.rpm
+          dnf install -y dist/podsight-*.noarch.rpm
+          /usr/bin/podsight --version
+          /usr/bin/podsight --help
+          appstreamcli validate --no-net /usr/share/metainfo/io.github.arsin305.podsight.metainfo.xml
+
+  package-appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install desktop validator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y desktop-file-utils
+
+      - name: Stage and smoke-test AppDir
+        run: |
+          ./packaging/appimage/build-appimage.sh --dir-only
+          desktop-file-validate dist/PodSight.AppDir/podsight.desktop
+          dist/PodSight.AppDir/AppRun --version
+          dist/PodSight.AppDir/AppRun --help

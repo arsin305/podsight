@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# PodSight AppImage entry point.
+# Bundles PodSight itself while using the host Python 3, GTK 3, and libwnck
+# runtime so themes, Mesa, and Wayland compositors stay native.
+set -e
+
+HERE="$(dirname "$(readlink -f "$0")")"
+APP_DIR="$HERE/usr/share/podsight"
+APP_PY="$APP_DIR/podsight.py"
+
+export PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}"
+
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help|-V|--version)
+            exec python3 "$APP_PY" "$@"
+            ;;
+    esac
+done
+
+if [ -t 1 ]; then
+    exec python3 "$APP_PY" "$@"
+fi
+
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/podsight"
+mkdir -p "$LOG_DIR"
+LOG="$LOG_DIR/podsight.log"
+if [ -f "$LOG" ] && [ "$(stat -c%s "$LOG" 2>/dev/null || echo 0)" -gt 1048576 ]; then
+    mv -f "$LOG" "$LOG.old"
+fi
+exec python3 "$APP_PY" "$@" >>"$LOG" 2>&1
