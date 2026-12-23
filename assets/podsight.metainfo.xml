@@ -35,6 +35,16 @@
   </keywords>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.10.0" date="2026-12-23">
+      <description>
+        <p>
+          Multi-monitor Wayland output mapping (GtkLayerShell.set_monitor),
+          native KWin 6 Wayland D-Bus window activation, configurable active
+          client border width (1 to 12 px), and per-character pinned hotkey
+          slots (Ctrl+Alt+1-9).
+        </p>
+      </description>
+    </release>
     <release version="0.9.0" date="2026-12-23">
       <description>
         <p>

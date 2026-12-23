@@ -1,7 +1,7 @@
 # Maintainer: arsin305 <90162869+arsin305@users.noreply.github.com>
 # Update checksums before publishing a tagged AUR release with: updpkgsums
 pkgname=podsight
-pkgver=0.9.0
+pkgver=0.10.0
 pkgrel=1
 pkgdesc='Live thumbnail previews for multiboxing EVE Online on Linux'
 arch=('any')

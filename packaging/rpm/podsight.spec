@@ -1,4 +1,4 @@
-%{!?pkg_version:%define pkg_version 0.9.0}
+%{!?pkg_version:%define pkg_version 0.10.0}
 
 Name:           podsight
 Version:        %{pkg_version}
@@ -77,6 +77,9 @@ fi
 %{_datadir}/metainfo/io.github.arsin305.podsight.metainfo.xml
 
 %changelog
+* Wed Dec 23 2026 arsin305 <90162869+arsin305@users.noreply.github.com> - 0.10.0-1
+- Release 0.10.0: multi-monitor Wayland mapping, KWin 6 D-Bus focus, border width, and pinned hotkeys
+
 * Wed Dec 23 2026 arsin305 <90162869+arsin305@users.noreply.github.com> - 0.9.0-1
 - Release 0.9.0: shared Wayland daemon, binary RGB IPC, live parity, and native packaging
 

@@ -1,0 +1,104 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build .deb package
+        run: ./packaging/deb/build-deb.sh dist
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-deb
+          path: dist/podsight_*_all.deb
+
+  build-rpm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container:
+      image: fedora:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install RPM build tools
+        run: |
+          dnf install -y \
+            --setopt=fedora-cisco-openh264.enabled=0 \
+            --setopt=install_weak_deps=False \
+            --setopt=ip_resolve=4 \
+            --setopt=timeout=30 \
+            --setopt=minrate=50000 \
+            rpm-build python3 tar gzip desktop-file-utils
+
+      - name: Build .rpm package
+        run: ./packaging/rpm/build-rpm.sh dist
+
+      - name: Upload .rpm artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-rpm
+          path: dist/podsight-*.noarch.rpm
+
+  build-appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download appimagetool
+        run: |
+          curl -fsSL -o /tmp/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+
+      - name: Build and smoke-test AppImage
+        run: |
+          APPIMAGETOOL=/tmp/appimagetool ARCH=x86_64 ./packaging/appimage/build-appimage.sh dist
+          APPIMAGE_EXTRACT_AND_RUN=1 ./dist/PodSight-*-x86_64.AppImage --version
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-appimage
+          path: dist/PodSight-*-x86_64.AppImage
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: [build-deb, build-rpm, build-appimage]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release-assets
+        run: |
+          sha256sum podsight_*_all.deb podsight-*.noarch.rpm PodSight-*-x86_64.AppImage > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "PodSight $TAG" \
+              --generate-notes
+          fi
