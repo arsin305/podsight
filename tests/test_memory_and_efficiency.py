@@ -77,44 +77,38 @@ class LayerShellCleanupTests(unittest.TestCase):
         # Spawn a tiny python subprocess that exits cleanly upon reading QUIT.
         helper_code = (
             "import sys\n"
-            "for line in sys.stdin:\n"
-            "    if line.strip() == 'QUIT':\n"
+            "buf = sys.stdin.buffer\n"
+            "while True:\n"
+            "    raw = buf.readline()\n"
+            "    if not raw:\n"
+            "        break\n"
+            "    if raw.strip() == b'QUIT':\n"
             "        sys.stdout.write('BYE\\n')\n"
             "        sys.stdout.flush()\n"
             "        break\n"
         )
-        disp = object.__new__(ls_mod._LayerShellDisplay)
-        disp._destroyed = False
-        disp._ctrl_queue = queue.Queue()
-        disp._frame_queue = queue.Queue(maxsize=1)
-        disp._click_cb = disp._ctrl_click_cb = disp._pos_cb = None
-        disp._enter_cb = disp._leave_cb = disp._mclick_cb = disp._dragend_cb = None
-        disp._proc = subprocess.Popen(
-            [sys.executable, "-c", helper_code],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
+        daemon = ls_mod._LayerShellDaemon(
+            helper_cmd=[sys.executable, "-c", helper_code]
         )
-        writer = threading.Thread(target=disp._writer, daemon=True)
-        reader = threading.Thread(target=disp._reader, daemon=True)
-        writer.start()
-        reader.start()
+        disp = ls_mod._LayerShellDisplay(
+            10, 20, 320, 200,
+            click_cb=None, ctrl_click_cb=None, pos_cb=None,
+            xid=0x101, daemon=daemon,
+        )
+        proc = daemon._session.proc
+        self.assertEqual(disp.pid, proc.pid)
 
-        self.assertEqual(disp.pid, disp._proc.pid)
         disp.destroy()
         # Calling destroy() twice must be a safe no-op.
         disp.destroy()
         self.assertIsNone(disp.pid)
-
-        writer.join(timeout=2.0)
-        reader.join(timeout=2.0)
-        self.assertFalse(writer.is_alive())
-        self.assertFalse(reader.is_alive())
+        self.assertIsNone(daemon.pid)
 
         # Reaper thread should collect the child's exit code promptly (no zombie).
         deadline = time.monotonic() + 2.0
-        while disp._proc.poll() is None and time.monotonic() < deadline:
+        while proc.poll() is None and time.monotonic() < deadline:
             time.sleep(0.02)
-        self.assertEqual(disp._proc.poll(), 0)
+        self.assertEqual(proc.poll(), 0)
 
 
 class ThumbnailEfficiencyAndCleanupTests(unittest.TestCase):

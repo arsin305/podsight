@@ -275,8 +275,8 @@ def _get_dst(dst_w, dst_h):
     return pm, pic
 
 
-def _ximage_to_pixbuf(img_p):
-    """Convert a small 32bpp ZPixmap XImage to a GdkPixbuf (RGB, no alpha)."""
+def _ximage_to_rgb(img_p):
+    """Convert a small 32bpp ZPixmap XImage to (w, h, rowstride, rgb_bytes)."""
     img = img_p.contents
     w, h, stride = img.width, img.height, img.bytes_per_line
     if img.bits_per_pixel != 32 or img.byte_order != _LSBFirst:
@@ -296,16 +296,25 @@ def _ximage_to_pixbuf(img_p):
     out[0::3] = raw[ri::4]   # slice assignment runs at C speed
     out[1::3] = raw[gi::4]
     out[2::3] = raw[bi::4]
+    return w, h, w * 3, bytes(out)
+
+
+def _ximage_to_pixbuf(img_p):
+    """Convert a small 32bpp ZPixmap XImage to a GdkPixbuf (RGB, no alpha)."""
+    rgb = _ximage_to_rgb(img_p)
+    if rgb is None:
+        return None
+    w, h, rowstride, data = rgb
     return GdkPixbuf.Pixbuf.new_from_bytes(
-        GLib.Bytes.new(bytes(out)), GdkPixbuf.Colorspace.RGB,
-        False, 8, w, h, w * 3)
+        GLib.Bytes.new(data), GdkPixbuf.Colorspace.RGB,
+        False, 8, w, h, rowstride)
 
 
-def grab_scaled(xid, src_w, src_h, dst_w, dst_h):
-    """Capture window `xid` scaled to dst_w x dst_h. Returns GdkPixbuf or None.
+def grab_scaled_rgb(xid, src_w, src_h, dst_w, dst_h):
+    """Capture window `xid` scaled to dst_w x dst_h as raw RGB bytes.
 
-    None means "this frame failed" — callers fall back to the legacy path
-    (which also drives the existing Wine child-XID rebinding logic).
+    Returns (w, h, rowstride, rgb_bytes) or None on failure. Used directly by
+    the Wayland layer-shell IPC path to avoid intermediate GdkPixbuf creation.
     """
     if not AVAILABLE or src_w <= 0 or src_h <= 0 or dst_w <= 0 or dst_h <= 0:
         return None
@@ -358,7 +367,7 @@ def grab_scaled(xid, src_w, src_h, dst_w, dst_h):
             return None
         if not img_p:
             return None
-        return _ximage_to_pixbuf(img_p)
+        return _ximage_to_rgb(img_p)
     except Exception as e:
         print(f"[podsight] capture error for xid=0x{xid:x}: {e}")
         _forget(xid)
@@ -374,6 +383,25 @@ def grab_scaled(xid, src_w, src_h, dst_w, dst_h):
             _xrender.XRenderFreePicture(_dpy, src_pic)
         if named_pm:
             _x11.XFreePixmap(_dpy, named_pm)
+
+
+def grab_scaled(xid, src_w, src_h, dst_w, dst_h):
+    """Capture window `xid` scaled to dst_w x dst_h. Returns GdkPixbuf or None.
+
+    None means "this frame failed" — callers fall back to the legacy path
+    (which also drives the existing Wine child-XID rebinding logic).
+    """
+    rgb = grab_scaled_rgb(xid, src_w, src_h, dst_w, dst_h)
+    if rgb is None:
+        return None
+    try:
+        w, h, rowstride, data = rgb
+        return GdkPixbuf.Pixbuf.new_from_bytes(
+            GLib.Bytes.new(data), GdkPixbuf.Colorspace.RGB,
+            False, 8, w, h, rowstride)
+    except Exception as e:
+        print(f"[podsight] capture pixbuf error for xid=0x{xid:x}: {e}")
+        return None
 
 
 _init()

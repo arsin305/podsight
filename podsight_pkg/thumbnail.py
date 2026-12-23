@@ -432,12 +432,18 @@ class ThumbnailWindow(Gtk.Window):
                     return False
                 self._ls_leave_timer = GLib.timeout_add(80, _do_leave)
 
+            try:
+                ls_xid = self.wnck_window.get_xid()
+            except Exception:
+                ls_xid = None
+
             self._ls = _LayerShellDisplay(
                 self._ls_x, self._ls_y,
                 self._target_w, self._target_h,
                 _click, _ctrl_click, self._on_ls_pos,
                 _enter, _leave,
                 mclick_cb=self.toggle_pin, dragend_cb=self._on_ls_dragend,
+                xid=ls_xid,
             )
 
             def _send_title():
@@ -749,11 +755,27 @@ class ThumbnailWindow(Gtk.Window):
                     return True
                 _t0 = time.perf_counter() if STATS else 0.0
                 # Fast path: server-side scale via XComposite+XRender.
-                # Returns an already-thumbnail-sized pixbuf, or None on any
-                # failure — in which case the legacy path below still runs,
-                # preserving the Wine child-XID rebinding behavior.
-                pb = capture.grab_scaled(self._capture_xid, w, h,
-                                         self._target_w, self._target_h)
+                # In layer-shell mode, capture raw RGB bytes directly for binary
+                # IPC without building an intermediate GdkPixbuf. On any failure
+                # (None), fall through to the legacy Gdk path so Wine child-XID
+                # rebinding continues to work.
+                if self._use_ls and self._ls:
+                    rgb = capture.grab_scaled_rgb(
+                        self._capture_xid, w, h, self._target_w, self._target_h
+                    )
+                    if rgb is not None:
+                        fw, fh, rowstride, data = rgb
+                        if DEBUG_CAPTURE:
+                            print(f" -> rgb={fw}x{fh} ({len(data)}B)")
+                        self._showing_fallback_key = None
+                        self._ls.send_raw_frame(fw, fh, rowstride, data, has_alpha=False)
+                        if STATS:
+                            _Stats.record(stats_rec, (time.perf_counter() - _t0) * 1000.0)
+                        return True
+                    pb = None
+                else:
+                    pb = capture.grab_scaled(self._capture_xid, w, h,
+                                             self._target_w, self._target_h)
                 if pb is None:
                     Gdk.error_trap_push()
                     pb = Gdk.pixbuf_get_from_window(self.live_window, 0, 0, w, h)
@@ -762,7 +784,7 @@ class ThumbnailWindow(Gtk.Window):
                     if pb:
                         pb = pb.scale_simple(self._target_w, self._target_h, GdkPixbuf.InterpType.BILINEAR)
                 if DEBUG_CAPTURE:
-                    print(f" → pixbuf={'ok' if pb else 'None'}")
+                    print(f" -> pixbuf={'ok' if pb else 'None'}")
                 if pb:
                     self._showing_fallback_key = None
                     if self._use_ls and self._ls:

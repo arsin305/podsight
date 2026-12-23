@@ -3,6 +3,7 @@ import os, time
 from . import platform  # noqa: F401 — env/gi setup must run first
 from .platform import SELF_PID, SCRIPT_BASENAME, _WAYLAND_SESSION, _LAYER_SHELL_AVAILABLE
 from . import capture
+from . import layer_shell
 from .config import Config
 from .thumbnail import ThumbnailWindow
 from .settings_dialog import SettingsDialog
@@ -240,6 +241,23 @@ class EVEOPreview(Gtk.Window):
 
         self._scan_existing()
         GLib.timeout_add(2000, self._periodic_client_scan)
+        self.connect("destroy", self._on_app_destroy)
+
+    def _on_app_destroy(self, *_args):
+        for watch in list(self._row_name_watches.values()):
+            self._disconnect_watch(watch)
+        self._row_name_watches.clear()
+        for watch in list(self._pending_watches.values()):
+            self._disconnect_watch(watch)
+        self._pending_watches.clear()
+        thumbs = list(self.thumbnails.values())
+        self.thumbnails.clear()
+        for t in thumbs:
+            try:
+                t.destroy()
+            except Exception:
+                pass
+        layer_shell.shutdown_daemon(wait=True)
 
     def _apply_styles(self):
         css_provider = Gtk.CssProvider()

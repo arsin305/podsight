@@ -14,6 +14,7 @@ from podsight_pkg.stats import STATS
 from podsight_pkg.platform import _WAYLAND_SESSION, _format_hint_lines
 from podsight_pkg import tray
 from podsight_pkg import hotkeys
+from podsight_pkg import layer_shell
 from gi.repository import Gtk, Gdk, Wnck, GLib
 
 
@@ -92,7 +93,10 @@ def main():
         print("[podsight] Starting hidden in tray.")
     else:
         app.show_all()
-    Gtk.main()
+    try:
+        Gtk.main()
+    finally:
+        layer_shell.shutdown_daemon(wait=True)
 
 if __name__ == "__main__":
     main()
