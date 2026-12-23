@@ -25,7 +25,7 @@ from gi.repository import GLib
 #   REMOVE <xid>\n
 #   POS <xid> <x> <y>\n
 #   SIZE <xid> <w> <h>\n
-#   ACTIVE <xid> <0|1> <color>\n
+#   ACTIVE <xid> <0|1> <color> [width]\n
 #   OPACITY <xid> <alpha>\n
 #   TITLE <xid> [text]\n
 #   HOTKEY <xid> [text]\n
@@ -72,11 +72,81 @@ _HK_CSS.load_from_data(
 _stdout_lock = threading.Lock()
 
 
+def _get_monitors():
+    # Return [(Gdk.Monitor, x, y, w, h), ...] for all Wayland outputs.
+    display = Gdk.Display.get_default()
+    if display is None:
+        return []
+    out = []
+    for i in range(display.get_n_monitors()):
+        mon = display.get_monitor(i)
+        if mon is None:
+            continue
+        geo = mon.get_geometry()
+        out.append((mon, int(geo.x), int(geo.y), int(geo.width), int(geo.height)))
+    return out
+
+
+def _map_global_to_monitor(x, y, w, h, monitors):
+    # Translate global (x, y) into (monitor, local_x, local_y, global_x, global_y).
+    # Picks the output containing the thumbnail's center (falling back to top-left,
+    # then the nearest output if out of bounds) and clamps local margins so the
+    # thumbnail stays visible on that output.
+    x, y = int(x), int(y)
+    w, h = max(1, int(w)), max(1, int(h))
+    if not monitors:
+        gx, gy = max(0, x), max(0, y)
+        return None, gx, gy, gx, gy
+
+    cx = x + w / 2.0
+    cy = y + h / 2.0
+    chosen = None
+    for entry in monitors:
+        _mon, mx, my, mw, mh = entry
+        if mx <= cx < mx + mw and my <= cy < my + mh:
+            chosen = entry
+            break
+    if chosen is None:
+        for entry in monitors:
+            _mon, mx, my, mw, mh = entry
+            if mx <= x < mx + mw and my <= y < my + mh:
+                chosen = entry
+                break
+    if chosen is None:
+        def _dist_sq(entry):
+            _mon, mx, my, mw, mh = entry
+            dx = 0 if mx <= x <= mx + mw else (mx - x if x < mx else x - (mx + mw))
+            dy = 0 if my <= y <= my + mh else (my - y if y < my else y - (my + mh))
+            return dx * dx + dy * dy
+        chosen = min(monitors, key=_dist_sq)
+
+    mon, mx, my, mw, mh = chosen
+    max_lx = max(0, mw - w)
+    max_ly = max(0, mh - h)
+    local_x = max(0, min(x - mx, max_lx))
+    local_y = max(0, min(y - my, max_ly))
+    return mon, local_x, local_y, mx + local_x, my + local_y
+
+
+def _monitors_bounds(monitors):
+    # Return (min_x, min_y, max_x, max_y) union across all outputs, or None.
+    if not monitors:
+        return None
+    min_x = min(mx for _m, mx, _my, _mw, _mh in monitors)
+    min_y = min(my for _m, _mx, my, _mw, _mh in monitors)
+    max_x = max(mx + mw for _m, mx, _my, mw, _mh in monitors)
+    max_y = max(my + mh for _m, _mx, my, _mw, mh in monitors)
+    return min_x, min_y, max_x, max_y
+
+
 class _Thumb(Gtk.Window):
     def __init__(self, xid, x=0, y=0, w=320, h=200):
         super().__init__()
         self._xid = xid
         self._shown_once = False
+        self._monitor = None
+        self._w = int(w)
+        self._h = int(h)
 
         GtkLayerShell.init_for_window(self)
         GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
@@ -135,6 +205,7 @@ class _Thumb(Gtk.Window):
         # connect() fires before the default handler (SIGNAL_RUN_LAST) which
         # draws children, so a plain connect() puts the border UNDER the image.
         self._border_color = None
+        self._border_width = 4
         self.connect_after("draw", self._draw_border)
 
         # Drag / click state
@@ -176,12 +247,39 @@ class _Thumb(Gtk.Window):
         else:
             self.show()
 
-    def set_pos(self, x, y):
-        self._mx, self._my = x, y
-        GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, x)
-        GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, y)
+    def set_pos(self, x, y, allow_monitor_switch=True):
+        monitors = _get_monitors()
+        w, h = self._w, self._h
+        try:
+            cur_w, cur_h = self.get_size()
+            if cur_w > 1 and cur_h > 1:
+                w, h = cur_w, cur_h
+        except Exception:
+            pass
+
+        if not allow_monitor_switch and self._monitor is not None and monitors:
+            # Stay on the active output during a live drag so gtk-layer-shell
+            # does not hide/recreate the layer surface and break pointer grab.
+            cur_list = [m for m in monitors if m[0] == self._monitor]
+            if cur_list:
+                mon, local_x, local_y, gx, gy = _map_global_to_monitor(
+                    x, y, w, h, cur_list
+                )
+                self._mx, self._my = int(x), int(y)
+                GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, local_x)
+                GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, local_y)
+                return
+
+        mon, local_x, local_y, gx, gy = _map_global_to_monitor(x, y, w, h, monitors)
+        if mon is not None and mon != self._monitor:
+            GtkLayerShell.set_monitor(self, mon)
+            self._monitor = mon
+        self._mx, self._my = gx, gy
+        GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, local_x)
+        GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, local_y)
 
     def set_size(self, w, h):
+        self._w, self._h = int(w), int(h)
         try:
             pb = self._img.get_pixbuf()
             if pb and (pb.get_width() != w or pb.get_height() != h):
@@ -204,8 +302,12 @@ class _Thumb(Gtk.Window):
         except Exception as e:
             sys.stderr.write(f"frame [{self._xid}]: {e}\n")
 
-    def set_active(self, is_active, color):
+    def set_active(self, is_active, color, width=4):
         self._border_color = color if is_active else None
+        try:
+            self._border_width = max(1, min(12, int(width)))
+        except (TypeError, ValueError):
+            self._border_width = 4
         self.queue_draw()
 
     def set_opacity_val(self, alpha):
@@ -264,9 +366,11 @@ class _Thumb(Gtk.Window):
         except Exception:
             return False
         alloc = w.get_allocation()
+        bw = max(1, int(self._border_width))
+        half = bw / 2.0
         cr.set_source_rgba(r, g, b, 1.0)
-        cr.set_line_width(4)
-        cr.rectangle(2, 2, alloc.width - 4, alloc.height - 4)
+        cr.set_line_width(bw)
+        cr.rectangle(half, half, max(0.0, alloc.width - bw), max(0.0, alloc.height - bw))
         cr.stroke()
         return False  # allow default rendering
 
@@ -312,15 +416,21 @@ class _Thumb(Gtk.Window):
             # Accumulate raw motion in floats; quantizing the accumulator
             # itself would round every small delta back to the same cell
             # and freeze the window (the v1 grid bug).
-            self._fx = max(0.0, self._fx + dx)
-            self._fy = max(0.0, self._fy + dy)
+            mw, mh = self.get_size()
+            bounds = _monitors_bounds(_get_monitors())
+            if bounds is not None:
+                min_x, min_y, max_x, max_y = bounds
+                self._fx = max(float(min_x), min(self._fx + dx, float(max(min_x, max_x - mw))))
+                self._fy = max(float(min_y), min(self._fy + dy, float(max(min_y, max_y - mh))))
+            else:
+                self._fx = max(0.0, self._fx + dx)
+                self._fy = max(0.0, self._fy + dy)
             nx, ny = int(self._fx), int(self._fy)
             if self._grid:
                 g = self._grid
                 nx = int(round(self._fx / g)) * g
                 ny = int(round(self._fy / g)) * g
             if self._edge and self._rects:
-                mw, mh = self.get_size()
                 D = 12
                 for (ox, oy, ow, oh) in self._rects:
                     v_overlap = not (ny + mh < oy or ny > oy + oh)
@@ -337,11 +447,16 @@ class _Thumb(Gtk.Window):
                         ny = oy
                     if abs(nx - ox) <= D and (ny == oy + oh or ny + mh == oy):
                         nx = ox
-                nx = max(0, nx)
-                ny = max(0, ny)
+                if bounds is not None:
+                    min_x, min_y, max_x, max_y = bounds
+                    nx = max(min_x, min(nx, max(min_x, max_x - mw)))
+                    ny = max(min_y, min(ny, max(min_y, max_y - mh)))
+                else:
+                    nx = max(0, nx)
+                    ny = max(0, ny)
             if nx != self._mx or ny != self._my:
-                self.set_pos(nx, ny)
-                self._emit(f"POS {nx} {ny}")
+                self.set_pos(nx, ny, allow_monitor_switch=False)
+                self._emit(f"POS {self._mx} {self._my}")
         return True
 
     def _on_release(self, w, ev):
@@ -355,12 +470,17 @@ class _Thumb(Gtk.Window):
                 now = _time.monotonic()
                 if now - self._last_click_emit >= 0.4:
                     self._last_click_emit = now
-                    self._emit("CTRL_CLICK" if self._ctrl else "CLICK")
+                    msg = "CTRL_CLICK" if self._ctrl else "CLICK"
+                    # Defer emission by one idle tick so Wayland pointer release
+                    # completes cleanly before the compositor switches focus.
+                    GLib.idle_add(lambda m=msg: (self._emit(m), False)[1])
             self._drag = False
             self._btn_down = False
-            # If drag just ended and cursor is still on window, fire ENTER
-            # so the main process zoom debounce restarts cleanly.
+            # If drag just ended, finalize any monitor switch cleanly before
+            # emitting DRAGEND, and fire ENTER so hover-zoom debounce resets.
             if was_drag:
+                self.set_pos(self._mx, self._my, allow_monitor_switch=True)
+                self._emit(f"POS {self._mx} {self._my}")
                 self._emit(f"DRAGEND {self._mx} {self._my}")
                 self._emit("ENTER")
             return True
@@ -511,8 +631,9 @@ def _reader():
                     GLib.idle_add(_cmd_call, parts[0], "set_size", int(parts[1]), int(parts[2]))
             elif cmd == "ACTIVE":
                 parts = rest.split(" ")
-                if len(parts) == 3:
-                    GLib.idle_add(_cmd_call, parts[0], "set_active", parts[1] == "1", parts[2])
+                if len(parts) >= 3:
+                    width = int(parts[3]) if len(parts) >= 4 else 4
+                    GLib.idle_add(_cmd_call, parts[0], "set_active", parts[1] == "1", parts[2], width)
             elif cmd == "OPACITY":
                 parts = rest.split(" ")
                 if len(parts) == 2:
@@ -980,6 +1101,7 @@ class _LayerShellDisplay:
         self._visible = False
         self._is_active = False
         self._active_color = "#00FF00"
+        self._active_width = 4
         self._opacity = 1.0
         self._title = ""
         self._hotkey = ""
@@ -1038,7 +1160,7 @@ class _LayerShellDisplay:
             session.send_ctrl(f"RECTS {self._xid} {payload}\n".encode("utf-8"))
         if self._is_active:
             session.send_ctrl(
-                f"ACTIVE {self._xid} 1 {self._active_color}\n".encode("utf-8")
+                f"ACTIVE {self._xid} 1 {self._active_color} {self._active_width}\n".encode("utf-8")
             )
         session.send_ctrl(f"OPACITY {self._xid} {self._opacity:.2f}\n".encode("utf-8"))
         if self._visible:
@@ -1070,13 +1192,17 @@ class _LayerShellDisplay:
         self._w, self._h = int(w), int(h)
         self._daemon.send_ctrl(f"SIZE {self._xid} {self._w} {self._h}")
 
-    def send_active(self, is_active, color):
+    def send_active(self, is_active, color, width=4):
         if self._destroyed:
             return
         self._is_active = bool(is_active)
         self._active_color = color
+        try:
+            self._active_width = max(1, min(12, int(width)))
+        except (TypeError, ValueError):
+            self._active_width = 4
         self._daemon.send_ctrl(
-            f"ACTIVE {self._xid} {'1' if self._is_active else '0'} {color}"
+            f"ACTIVE {self._xid} {'1' if self._is_active else '0'} {color} {self._active_width}"
         )
 
     def set_opacity(self, alpha):

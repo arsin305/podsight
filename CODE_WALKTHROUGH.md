@@ -127,6 +127,7 @@ Import side effects, in order: Wayland session detection (forces `GDK_BACKEND=x1
 Also owns: CLI flags (`--debug`, IPC debug env vars), `SELF_PID`/`SCRIPT_BASENAME` (self-window exclusion, from `argv[0]`, since `__file__` would name the module), `is_ostree_fedora()` for atomic Fedora hints, the shared `Display*`-keyed X11 error handler registry (`register_x_error_handler`), and the ctypes Xlib helpers:
 
 - `_net_activate_window(xid)`: sends `_NET_ACTIVE_WINDOW` with source=1 (direct user action), which KWin honors despite focus-stealing prevention; re-maps withdrawn windows first; falls through `XSetInputFocus` and `WM_TAKE_FOCUS`
+- `_kwin_activate_window(title, pid)`: on KDE Plasma 6 Wayland, runs a short-lived script via `org.kde.KWin /Scripting` over `Gio` session D-Bus to unminimize and set `workspace.activeWindow` natively (bypassing XWayland focus-stealing rejection after layer-shell clicks); cached as unavailable on non-KWin desktops
 - `_get_child_xids(parent)`: `XQueryTree`, used for the Wine "Fixed Window" case below
 
 ### `capture.py`: server-side capture
@@ -150,7 +151,7 @@ Also here: click/drag state machine (click-vs-drag threshold, Ctrl+click minimiz
 
 ### `layer_shell.py`: shared Wayland OVERLAY daemon
 
-`_LAYER_SHELL_HELPER` is a Python script run once per app session by `_LayerShellDaemon` under `GDK_BACKEND=wayland`. Each `_LayerShellDisplay` registers an XID-keyed OVERLAY window inside that shared helper. Control messages (`ADD`, `REMOVE`, `POS`, `SIZE`, `ACTIVE`, `OPACITY`, `TITLE`, `HOTKEY`, `PINNED`, `SNAP`, `RECTS`, `SHOW`, `HIDE`, `QUIT`) and length-prefixed binary frames (`BINFRAME`) flow over `stdin.buffer`; `_ProcSession` coalesces frames per XID in fair round-robin order so stale frames drop without starving siblings. Events (`CLICK`, `CTRL_CLICK`, `MCLICK`, `ENTER`, `LEAVE`, `POS`, `DRAGEND`) return over `stdout` and dispatch at `GLib.PRIORITY_HIGH`. Opacity uses an RGBA visual and `Gtk.Overlay.set_opacity()`. If the helper exits unexpectedly, `_LayerShellDaemon` restarts it with rate limiting and replays cached state for every active display.
+`_LAYER_SHELL_HELPER` is a Python script run once per app session by `_LayerShellDaemon` under `GDK_BACKEND=wayland`. Each `_LayerShellDisplay` registers an XID-keyed OVERLAY window inside that shared helper. Control messages (`ADD`, `REMOVE`, `POS`, `SIZE`, `ACTIVE`, `OPACITY`, `TITLE`, `HOTKEY`, `PINNED`, `SNAP`, `RECTS`, `SHOW`, `HIDE`, `QUIT`) and length-prefixed binary frames (`BINFRAME`) flow over `stdin.buffer`; `_ProcSession` coalesces frames per XID in fair round-robin order so stale frames drop without starving siblings. Multi-monitor positions translate global coordinates to output-local margins via `Gdk.Monitor` geometry and `GtkLayerShell.set_monitor()`, deferring monitor switches until drag release so pointer grabs stay intact. Events (`CLICK`, `CTRL_CLICK`, `MCLICK`, `ENTER`, `LEAVE`, `POS`, `DRAGEND`) return over `stdout` and dispatch at `GLib.PRIORITY_HIGH`. Opacity uses an RGBA visual and `Gtk.Overlay.set_opacity()`. If the helper exits unexpectedly, `_LayerShellDaemon` restarts it with rate limiting and replays cached state for every active display.
 
 ### `app.py`: detection + management window
 
@@ -166,7 +167,7 @@ Wnck signals (`window-opened`/`closed`, `active-window-changed`) plus periodic r
 
 ### `hotkeys.py`: client-switching hotkeys
 
-XGrabKey on the X/XWayland root (own display connection, GLib fd watch), grabbing every CapsLock/NumLock modifier variant. Cycling and the 1-9 direct keys resolve targets through `app._ordered_xids()`, which is **on-screen order**, the same source of truth the badges and thumbnail bars display. 250 ms debounce tames key auto-repeat; colliding grabs (existing desktop shortcuts) are reported per-combo and skipped. Scope is deliberately focus-only: sending input to clients violates CCP's EULA and is out of scope by design.
+XGrabKey on the X/XWayland root (own display connection, GLib fd watch), grabbing every CapsLock/NumLock modifier variant. Direct 1-9 keys and arrow cycling resolve targets through `app._hotkey_slot_map()` and `app._hotkey_cycle_order()`: characters pinned to a slot (`character_hotkeys`) keep that slot reserved even while offline, and unpinned clients fill remaining unreserved slots in on-screen order. 250 ms debounce tames key auto-repeat; colliding grabs (existing desktop shortcuts) are reported per-combo and skipped. Scope is deliberately focus-only: sending input to clients violates CCP's EULA and is out of scope by design.
 
 Related machinery elsewhere: thumbnails expose `activate_client()` (the same cascade clicks use), pins live in `thumbnail.py` (middle-click, persisted per window name, enforced on both display paths), live grid/edge snapping runs inside the layer-shell helper (float accumulator to avoid quantization feedback; sibling rects pushed via `RECTS`) and on drag-settle in X11/XWayland, and named layouts are position profiles in `app.py` applied in screen order.
 

@@ -106,7 +106,7 @@ class BorderOpacityAndAlwaysOnTopTests(unittest.TestCase):
         dummy = types.SimpleNamespace(
             _use_ls=True,
             _ls=types.SimpleNamespace(
-                send_active=lambda active, color: sent.append((active, color))
+                send_active=lambda active, color, width=4: sent.append((active, color, width))
             ),
             is_active=True,
             config=types.SimpleNamespace(settings={"active_border_color": "#00FFFF"}),
@@ -120,7 +120,7 @@ class BorderOpacityAndAlwaysOnTopTests(unittest.TestCase):
         thumb_mod.ThumbnailWindow.set_active_state(dummy, True)
         self.assertEqual(sent, [])
         thumb_mod.ThumbnailWindow.refresh_border_style(dummy)
-        self.assertEqual(sent, [(True, "#00FFFF")])
+        self.assertEqual(sent, [(True, "#00FFFF", 4)])
 
     def test_apply_opacity_works_on_both_backends_and_clamps(self):
         ls_calls = []

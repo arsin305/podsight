@@ -198,8 +198,8 @@ except ValueError as _e:
     print("  Install the required system packages and try again:")
     print(_format_hint_lines("core"))
     raise SystemExit(1)
-from gi.repository import Gtk, Gdk, GdkPixbuf, Wnck, GLib, GdkX11
-import ctypes, ctypes.util
+from gi.repository import Gtk, Gdk, GdkPixbuf, Wnck, GLib, GdkX11, Gio
+import ctypes, ctypes.util, json, tempfile
 
 # CLI flags / identifiers -------------------------------------------------
 DEBUG_CAPTURE = "--debug" in os.sys.argv
@@ -218,6 +218,8 @@ _xlib      = None
 _xlib_dpy  = None   # our own Display* for XQueryTree / child discovery
 _x_error_callbacks   = {}    # int(Display*) -> callable(dpy, ev)
 _x_error_handler_ref = None  # keep CFUNCTYPE alive (GC guard)
+_kwin_dbus_supported = None  # tri-state cache: None / True / False
+_KWIN_SCRIPT_NAME    = "podsight_activate"
 
 
 def _dpy_key(dpy):
@@ -411,6 +413,125 @@ def _net_activate_window(xid, timestamp=0):
     except Exception as e:
         print(f"[activate] xlib error: {e}")
         return False
+
+
+def _build_kwin_activate_script(title, pid=0):
+    """Build a short KWin 6 JS snippet that activates the matching window."""
+    title_js = json.dumps(str(title or ""))
+    pid_int = int(pid or 0)
+    return (
+        "(function() {\n"
+        f"  var targetTitle = {title_js};\n"
+        f"  var targetPid = {pid_int};\n"
+        "  var wins = workspace.windowList();\n"
+        "  var fallback = null;\n"
+        "  for (var i = 0; i < wins.length; i++) {\n"
+        "    var w = wins[i];\n"
+        "    if (!w || w.caption !== targetTitle) continue;\n"
+        "    if (targetPid && w.pid === targetPid) {\n"
+        "      if (w.minimized) w.minimized = false;\n"
+        "      workspace.activeWindow = w;\n"
+        "      return;\n"
+        "    }\n"
+        "    if (!fallback) fallback = w;\n"
+        "  }\n"
+        "  if (fallback) {\n"
+        "    if (fallback.minimized) fallback.minimized = false;\n"
+        "    workspace.activeWindow = fallback;\n"
+        "  }\n"
+        "})();\n"
+    )
+
+
+def _kwin_activate_window(title, pid=0):
+    """Activate a window natively through KWin's D-Bus Scripting API (Plasma 6).
+
+    On KWin 6.5+ Wayland, clicks on a layer-shell overlay do not grant XWayland
+    an activation token, so untrusted wmctrl/xdotool _NET_ACTIVE_WINDOW calls
+    can be ignored or reverted. Setting workspace.activeWindow inside KWin
+    bypasses XWayland focus-stealing checks cleanly. Returns True if KWin
+    executed the activation script, False on non-KWin desktops or errors.
+    """
+    global _kwin_dbus_supported
+    if not _WAYLAND_SESSION or not title:
+        return False
+    if _kwin_dbus_supported is False:
+        return False
+
+    tmp_path = None
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        if _kwin_dbus_supported is None:
+            owner = bus.call_sync(
+                "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                "org.freedesktop.DBus", "NameHasOwner",
+                GLib.Variant("(s)", ("org.kde.KWin",)),
+                GLib.VariantType("(b)"),
+                Gio.DBusCallFlags.NONE, 1000, None,
+            ).unpack()[0]
+            _kwin_dbus_supported = bool(owner)
+            if not _kwin_dbus_supported:
+                return False
+
+        # Ensure any previous script instance is unloaded before loading.
+        try:
+            bus.call_sync(
+                "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting",
+                "unloadScript", GLib.Variant("(s)", (_KWIN_SCRIPT_NAME,)),
+                None, Gio.DBusCallFlags.NONE, 1000, None,
+            )
+        except Exception:
+            pass
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8",
+            prefix="podsight_kwin_", suffix=".js", delete=False,
+        ) as tf:
+            tf.write(_build_kwin_activate_script(title, pid))
+            tmp_path = tf.name
+
+        res = bus.call_sync(
+            "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting",
+            "loadScript", GLib.Variant("(ss)", (tmp_path, _KWIN_SCRIPT_NAME)),
+            GLib.VariantType("(i)"),
+            Gio.DBusCallFlags.NONE, 1000, None,
+        )
+        script_id = res.unpack()[0]
+        if script_id < 0:
+            return False
+
+        try:
+            # KWin 6 exposes /Scripting/Script<id>.run(); fall back to Scripting.start().
+            try:
+                bus.call_sync(
+                    "org.kde.KWin", f"/Scripting/Script{script_id}",
+                    "org.kde.kwin.Script", "run",
+                    None, None, Gio.DBusCallFlags.NONE, 1000, None,
+                )
+            except Exception:
+                bus.call_sync(
+                    "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting",
+                    "start", None, None, Gio.DBusCallFlags.NONE, 1000, None,
+                )
+        finally:
+            try:
+                bus.call_sync(
+                    "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting",
+                    "unloadScript", GLib.Variant("(s)", (_KWIN_SCRIPT_NAME,)),
+                    None, Gio.DBusCallFlags.NONE, 1000, None,
+                )
+            except Exception:
+                pass
+        return True
+    except Exception as e:
+        print(f"[activate] kwin dbus error: {e}", flush=True)
+        return False
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 def _get_child_xids(parent_xid):
     """Return list of direct child XIDs (empty list if none / error)."""

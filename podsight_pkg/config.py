@@ -43,10 +43,12 @@ class Config:
             "show_overlay": True,
             "refresh_fps": 10,  # FPS instead of period
             "active_border_color": "#00FF00",  # Neon green default
+            "active_border_width": 4,  # Active client border thickness in px (1-12)
             "close_to_tray": False,   # closing the window hides to tray instead
             "start_in_tray": False,   # launch hidden, tray icon only
             "hotkeys_enabled": True,  # Ctrl+Alt+arrows/1-9 client switching
             "show_hotkey_overlay": True,  # hotkey bar at bottom of thumbnails
+            "character_hotkeys": {},  # character name -> pinned slot (1-9)
             "snap_to_grid": False,    # quantize thumbnail drags to a grid
             "grid_size": 32,          # grid cell size in pixels
             "edge_snap": False,       # click flush against nearby thumbnails

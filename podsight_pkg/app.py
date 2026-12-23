@@ -339,6 +339,9 @@ class EVEOPreview(Gtk.Window):
         idx = len(self.thumbnails) - 1
         x = sx + margin + (idx % cols) * (tw + margin)
         y = sy + margin + (idx // cols) * (th + margin)
+        # Keep default placement within the primary monitor's visible bounds.
+        x = max(sx, min(x, sx + max(0, sw - tw)))
+        y = max(sy, min(y, sy + max(0, sh - th)))
         thumb.move(x, y)
 
     def _add_thumb(self, window):
@@ -381,23 +384,34 @@ class EVEOPreview(Gtk.Window):
         label.set_ellipsize(3)  # Ellipsize at end
         row_box.pack_start(label, True, True, 0)
 
-        # Hotkey badge, filled in by _refresh_hotkey_labels()
+        # Clickable hotkey badge: lets users pin Ctrl+Alt+1-9 per character
+        hk_btn = Gtk.MenuButton()
+        hk_btn.set_relief(Gtk.ReliefStyle.NONE)
+        hk_btn.set_halign(Gtk.Align.END)
         hk = Gtk.Label()
         hk.get_style_context().add_class("dim-label")
-        hk.set_halign(Gtk.Align.END)
-        row_box.pack_end(hk, False, False, 0)
+        hk_btn.add(hk)
+        hk_popover = Gtk.Popover()
+        hk_btn.set_popover(hk_popover)
+        hk_popover.connect("show", lambda _p, x=xid: self._rebuild_hotkey_popover(hk_popover, x))
+        row_box.pack_end(hk_btn, False, False, 0)
+        row._hotkey_button = hk_btn
         row._hotkey_label = hk
-        
+
         row.add(row_box)
         self.client_list.add(row)
         row.show_all()
         self.client_rows[xid] = row
         self._refresh_hotkey_labels()
 
+        _last_display = [None]
         def _refresh_row_label(*_args):
             raw = window.get_name() or "EVE"
             display = extract_char_name(raw) or "EVE"
             label.set_text(display)
+            if display != _last_display[0]:
+                _last_display[0] = display
+                self._refresh_hotkey_labels()
         hid = window.connect("name-changed", _refresh_row_label)
         self._row_name_watches[xid] = (window, hid)
         _refresh_row_label()
@@ -571,18 +585,186 @@ class EVEOPreview(Gtk.Window):
                     t.push_sibling_rects(self._get_snap_rects(exclude=t))
         return True
 
+    def _client_char_name(self, xid):
+        """Return normalized character name for a tracked thumbnail XID."""
+        thumb = self.thumbnails.get(xid)
+        if not thumb:
+            return ""
+        try:
+            raw = thumb.wnck_window.get_name() or ""
+        except Exception:
+            raw = ""
+        return extract_char_name(raw)
+
+    def _hotkey_slot_map(self):
+        """Resolve hotkey slots 1..9 across running clients.
+
+        Returns (slot_to_xid, xid_to_slot, pinned_xids).
+        Pinned character slots stay reserved even when those characters are
+        offline; unpinned clients fill remaining unreserved slots in on-screen
+        order.
+        """
+        raw_pins = self.config.settings.get("character_hotkeys", {})
+        char_pins = {}
+        reserved_slots = set()
+        if isinstance(raw_pins, dict):
+            for cname, slot in raw_pins.items():
+                if not isinstance(cname, str) or not cname.strip():
+                    continue
+                try:
+                    slot_int = int(slot)
+                except (TypeError, ValueError):
+                    continue
+                if 1 <= slot_int <= 9:
+                    char_pins[cname.strip()] = slot_int
+                    reserved_slots.add(slot_int)
+
+        ordered = self._ordered_xids()
+        slot_to_xid = {}
+        xid_to_slot = {}
+        pinned_xids = set()
+
+        # Pass 1: honor pinned character assignments first.
+        for xid in ordered:
+            cname = self._client_char_name(xid)
+            slot = char_pins.get(cname)
+            if slot is not None and slot not in slot_to_xid:
+                slot_to_xid[slot] = xid
+                xid_to_slot[xid] = slot
+                pinned_xids.add(xid)
+
+        # Pass 2: assign remaining unpinned clients to unreserved slots 1..9.
+        free_slots = [
+            s for s in range(1, 10)
+            if s not in reserved_slots and s not in slot_to_xid
+        ]
+        for xid in ordered:
+            if xid in xid_to_slot:
+                continue
+            if free_slots:
+                slot = free_slots.pop(0)
+                slot_to_xid[slot] = xid
+                xid_to_slot[xid] = slot
+
+        return slot_to_xid, xid_to_slot, pinned_xids
+
+    def _hotkey_cycle_order(self):
+        """Client XIDs in assigned slot order (1..9), then remaining by screen pos."""
+        slot_to_xid, xid_to_slot, _pinned = self._hotkey_slot_map()
+        slotted = [slot_to_xid[s] for s in sorted(slot_to_xid)]
+        remainder = [xid for xid in self._ordered_xids() if xid not in xid_to_slot]
+        return slotted + remainder
+
+    def assign_character_hotkey(self, char_name, slot):
+        """Pin `char_name` to hotkey slot 1..9, or None to return to Auto."""
+        cname = (char_name or "").strip()
+        if not cname:
+            return
+        pins = self.config.settings.setdefault("character_hotkeys", {})
+        if slot is None:
+            pins.pop(cname, None)
+        else:
+            slot_int = int(slot)
+            if not (1 <= slot_int <= 9):
+                return
+            for other in [k for k, v in pins.items() if v == slot_int and k != cname]:
+                del pins[other]
+            pins[cname] = slot_int
+        self.config.save()
+        self._refresh_hotkey_labels()
+
+    def clear_all_character_hotkeys(self):
+        """Clear all pinned character hotkeys back to Auto (screen order)."""
+        self.config.settings["character_hotkeys"] = {}
+        self.config.save()
+        self._refresh_hotkey_labels()
+
+    def _rebuild_hotkey_popover(self, popover, xid):
+        for child in popover.get_children():
+            popover.remove(child)
+
+        cname = self._client_char_name(xid)
+        pins = self.config.settings.get("character_hotkeys", {})
+        current_pin = pins.get(cname) if isinstance(pins, dict) else None
+        slot_holders = {
+            int(v): k for k, v in pins.items()
+            if isinstance(k, str) and isinstance(v, int) and 1 <= v <= 9
+        } if isinstance(pins, dict) else {}
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.set_margin_top(8); box.set_margin_bottom(8)
+        box.set_margin_start(8); box.set_margin_end(8)
+
+        hdr = Gtk.Label(label=f"Hotkey for {cname or 'client'}")
+        hdr.get_style_context().add_class("client-name")
+        hdr.set_halign(Gtk.Align.START)
+        box.pack_start(hdr, False, False, 2)
+
+        def _pick(_btn, slot_val):
+            self.assign_character_hotkey(cname, slot_val)
+            popover.popdown()
+
+        auto_lbl = "Auto (screen order)" + (" [active]" if current_pin is None else "")
+        auto_btn = Gtk.Button(label=auto_lbl)
+        auto_btn.set_relief(Gtk.ReliefStyle.NONE)
+        auto_btn.connect("clicked", _pick, None)
+        box.pack_start(auto_btn, False, False, 0)
+        box.pack_start(Gtk.Separator(), False, False, 2)
+
+        for slot in range(1, 10):
+            holder = slot_holders.get(slot)
+            if holder == cname:
+                text = f"Ctrl+Alt+{slot} (pinned here)"
+            elif holder:
+                text = f"Ctrl+Alt+{slot} ({holder})"
+            else:
+                text = f"Ctrl+Alt+{slot}"
+            btn = Gtk.Button(label=text)
+            btn.set_relief(Gtk.ReliefStyle.NONE)
+            btn.connect("clicked", _pick, slot)
+            box.pack_start(btn, False, False, 0)
+
+        if slot_holders:
+            box.pack_start(Gtk.Separator(), False, False, 2)
+            clear_btn = Gtk.Button(label="Clear all pinned hotkeys")
+            clear_btn.set_relief(Gtk.ReliefStyle.NONE)
+            clear_btn.connect(
+                "clicked",
+                lambda *_: (self.clear_all_character_hotkeys(), popover.popdown()),
+            )
+            box.pack_start(clear_btn, False, False, 0)
+
+        box.show_all()
+        popover.add(box)
+
     def _refresh_hotkey_labels(self):
-        """Keep hotkey badges in sync with focus_client_by_index ordering.
-        Indices shift when clients open/close, so this runs on every add
-        and remove. Position N shows Ctrl+Alt+N+1 for the first nine."""
+        """Keep hotkey badges in sync with resolved slots (pinned + auto)."""
         enabled = self.config.settings.get("hotkeys_enabled", True)
-        for i, xid in enumerate(self._ordered_xids()):
-            text = f"Ctrl+Alt+{i + 1}" if (enabled and i < 9) else ""
+        _slot_to_xid, xid_to_slot, pinned_xids = self._hotkey_slot_map()
+        for xid, thumb in self.thumbnails.items():
+            slot = xid_to_slot.get(xid) if enabled else None
+            text = f"Ctrl+Alt+{slot}" if slot is not None else ""
+            is_pinned = xid in pinned_xids
             row = self.client_rows.get(xid)
-            if row is not None and getattr(row, "_hotkey_label", None):
-                row._hotkey_label.set_text(text)
-                row._hotkey_label.show()
-            self.thumbnails[xid].set_hotkey_label(text)
+            if row is not None:
+                hk_btn = getattr(row, "_hotkey_button", None)
+                hk_lbl = getattr(row, "_hotkey_label", None)
+                if hk_lbl is not None:
+                    row_text = (f"\U0001F4CC {text}" if (text and is_pinned)
+                                else (text or ("Assign..." if enabled else "")))
+                    hk_lbl.set_text(row_text)
+                    hk_lbl.show()
+                if hk_btn is not None:
+                    if enabled:
+                        hk_btn.set_tooltip_text(
+                            "Click to change or clear pinned hotkey slot"
+                            if is_pinned else
+                            "Click to pin this character to a fixed hotkey slot"
+                        )
+                        hk_btn.show()
+                    else:
+                        hk_btn.hide()
+            thumb.set_hotkey_label(text)
 
     def _disconnect_watch(self, watch):
         if not watch:
@@ -764,8 +946,8 @@ class EVEOPreview(Gtk.Window):
 
     # -- hotkey targets ------------------------------------------------------
     def focus_client_by_offset(self, step):
-        """Cycle focus to the next/previous EVE client (hotkey action)."""
-        xids = self._ordered_xids()
+        """Cycle focus to the next/previous EVE client in assigned slot order."""
+        xids = self._hotkey_cycle_order()
         if not xids:
             return
         cur = self._last_polled_active_xid
@@ -773,17 +955,19 @@ class EVEOPreview(Gtk.Window):
             target = xids[(xids.index(cur) + step) % len(xids)]
         else:
             # Not currently in an EVE client: 'next' goes to the first,
-            # 'previous' to the last, matching the management-window order.
+            # 'previous' to the last, matching assigned hotkey order.
             target = xids[0] if step > 0 else xids[-1]
         print(f"[hotkey] cycle {step:+d} -> 0x{target:x}", flush=True)
         self.thumbnails[target].activate_client()
 
     def focus_client_by_index(self, idx):
-        """Focus the Nth EVE client, 0-based (hotkey action)."""
-        xids = self._ordered_xids()
-        if 0 <= idx < len(xids):
-            print(f"[hotkey] direct {idx + 1} -> 0x{xids[idx]:x}", flush=True)
-            self.thumbnails[xids[idx]].activate_client()
+        """Focus the client assigned to hotkey slot idx+1 (1..9)."""
+        slot = idx + 1
+        slot_to_xid, _xid_to_slot, _pinned = self._hotkey_slot_map()
+        target = slot_to_xid.get(slot)
+        if target is not None and target in self.thumbnails:
+            print(f"[hotkey] direct {slot} -> 0x{target:x}", flush=True)
+            self.thumbnails[target].activate_client()
 
     def _activate_window(self, window):
         try:

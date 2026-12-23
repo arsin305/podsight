@@ -153,8 +153,8 @@ class SettingsDialog(Gtk.Dialog):
 
         vbox.pack_start(appear_grid, False, False, 0)
 
-        # Active border color
-        border_label = Gtk.Label(label="Active Border Color")
+        # Active border color & width
+        border_label = Gtk.Label(label="Active Border")
         border_label.set_halign(Gtk.Align.START)
         border_label.get_style_context().add_class("section-title")
         border_label.set_margin_top(10)
@@ -228,7 +228,23 @@ class SettingsDialog(Gtk.Dialog):
             preset_box.pack_start(btn, False, False, 0)
         
         border_grid.attach(preset_box, 1, 1, 2, 1)
-        
+
+        # Border width
+        bw_label = Gtk.Label(label="Width:")
+        bw_label.set_halign(Gtk.Align.END)
+        border_grid.attach(bw_label, 0, 2, 1, 1)
+
+        self.border_width_spin = Gtk.SpinButton()
+        self.border_width_spin.set_range(1, 12)
+        self.border_width_spin.set_increments(1, 2)
+        bw_val = max(1, min(12, int(self.config.settings.get("active_border_width", 4))))
+        self.border_width_spin.set_value(bw_val)
+        self.border_width_spin.set_hexpand(True)
+        border_grid.attach(self.border_width_spin, 1, 2, 1, 1)
+
+        bw_px = Gtk.Label(label="px")
+        border_grid.attach(bw_px, 2, 2, 1, 1)
+
         vbox.pack_start(border_grid, False, False, 0)
 
         return vbox
@@ -456,10 +472,13 @@ class SettingsDialog(Gtk.Dialog):
         self.config.settings["snap_to_grid"] = self.snap_to_grid.get_active()
         self.config.settings["edge_snap"] = self.edge_snap.get_active()
         
-        # Save border color
+        # Save border color and width
         color_text = self.color_entry.get_text()
         if color_text.startswith("#") and len(color_text) == 7:
             self.config.settings["active_border_color"] = color_text.upper()
+        self.config.settings["active_border_width"] = max(
+            1, min(12, int(self.border_width_spin.get_value()))
+        )
         
         # Save FPS selection
         if self.fps_10.get_active():
