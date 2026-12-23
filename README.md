@@ -15,9 +15,9 @@ Live thumbnail previews for multiboxing EVE Online on Linux (formerly *EVE-O Pre
 
 - Live thumbnails for every running EVE client, scaled server-side via XComposite + XRender (10, 15, 25, or 30 FPS)
 - Click a thumbnail to focus that client; Ctrl+click to minimize it
-- Focus-switching hotkeys (`Ctrl+Alt+Left/Right` to cycle, `Ctrl+Alt+1-9` to jump directly; focus only, never broadcasts input)
+- Focus-switching hotkeys (`Ctrl+Alt+Left/Right` to cycle, `Ctrl+Alt+1-9` to jump directly, with optional per-character pinned slots by clicking any client row's hotkey badge; focus only, never broadcasts input)
 - Drag to move thumbnails, middle-click to pin/unpin, optional 32 px grid and edge snapping, and saved layout profiles
-- Hover zoom, character name overlay, active client border highlight, and optional hide-active-client toggle
+- Hover zoom, character name overlay, configurable active client border color and width, and optional hide-active-client toggle
 - Optional system tray icon (`libayatana-appindicator`) with close-to-tray and start-in-tray options
 - Wayland overlay support via `gtk-layer-shell` on KDE Plasma, Sway, Hyprland, and other wlroots compositors
 
@@ -139,8 +139,9 @@ Settings live in `$XDG_CONFIG_HOME/podsight/config.json` (defaults to `~/.config
 | Zoom on hover | On | Enlarge thumbnail on mouseover (default 1.25x) |
 | Refresh rate | 10 FPS | 10, 15, 25, or 30 FPS |
 | Active border color | `#00FF00` | Hex color for the active client border |
+| Active border width | 4 px | 1 to 12 px |
 | Close to tray / Start in tray | Off | Requires `libayatana-appindicator` |
-| Client-switching hotkeys | On | `Ctrl+Alt` arrows and 1-9 |
+| Client-switching hotkeys | On | `Ctrl+Alt` arrows and 1-9 (click a row's hotkey badge to pin a character to a fixed slot) |
 | Snap to grid / Edge snapping | Off | 32 px grid and flush thumbnail edges |
 
 ## How it works

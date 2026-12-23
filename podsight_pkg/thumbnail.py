@@ -1,13 +1,21 @@
 """ThumbnailWindow: one live preview per EVE client, including the capture loop."""
 import os, time, ctypes, shutil, subprocess
 from . import platform  # noqa: F401 — env/gi setup must run first
-from .platform import (DEBUG_CAPTURE, _net_activate_window, _get_child_xids,
-                       _get_xlib, _xlib_display, install_hint,
+from .platform import (DEBUG_CAPTURE, _net_activate_window, _kwin_activate_window,
+                       _get_child_xids, _get_xlib, _xlib_display, install_hint,
                        _LAYER_SHELL_AVAILABLE, _WAYLAND_SESSION)
 from .layer_shell import _LayerShellDisplay
 from . import capture
 from .stats import STATS, _Stats
 from gi.repository import Gtk, Gdk, GdkPixbuf, Wnck, GLib, GdkX11
+
+
+def clamp_border_width(value, default=4):
+    """Clamp active border width into the supported 1..12 px range."""
+    try:
+        return max(1, min(12, int(value)))
+    except (TypeError, ValueError):
+        return default
 
 
 def extract_char_name(raw_title):
@@ -181,6 +189,20 @@ class ThumbnailWindow(Gtk.Window):
             except Exception as e:
                 print(f"[click] XMapWindow error: {e}", flush=True)
 
+        # 0) On KDE Plasma 6 Wayland, activate natively via KWin D-Bus so
+        # clicks on a layer-shell surface are not rejected or reverted by
+        # XWayland focus-stealing prevention. Pair with _net_activate_window
+        # so Wine/Proton receives WM_TAKE_FOCUS + XSetInputFocus with _ts.
+        if _WAYLAND_SESSION:
+            try:
+                target_pid = self.wnck_window.get_pid() or 0
+            except Exception:
+                target_pid = 0
+            if _kwin_activate_window(name, target_pid):
+                print("[click] kwin_dbus=True", flush=True)
+                _net_activate_window(xid, _ts)
+                return
+
         has_wmctrl = bool(shutil.which("wmctrl"))
         has_xdotool = bool(shutil.which("xdotool"))
 
@@ -292,7 +314,9 @@ class ThumbnailWindow(Gtk.Window):
         self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
         self.set_skip_taskbar_hint(True)
         self.set_skip_pager_hint(True)
-        self.set_accept_focus(not self._use_ls)
+        # Thumbnails must never steal keyboard focus (prevents breaking Alt-Tab
+        # when running on X11/XWayland without gtk-layer-shell).
+        self.set_accept_focus(False)
         self.set_decorated(False)
         self._always_on_top = self.config.settings.get("always_on_top", True)
         if self._always_on_top and not self._use_ls:
@@ -944,12 +968,15 @@ class ThumbnailWindow(Gtk.Window):
             pass
 
     def _update_border_style(self):
-        """Update the border color based on active state (reusing one CssProvider)."""
+        """Update the border color and width based on active state (reusing one CssProvider)."""
         if self.is_active:
             border_color = self.config.settings.get("active_border_color", "#00FF00")
+            border_width = clamp_border_width(
+                self.config.settings.get("active_border_width", 4)
+            )
             css_data = f"""
             frame {{
-                border: 4px solid {border_color};
+                border: {border_width}px solid {border_color};
                 border-radius: 4px;
             }}
             frame > border {{
@@ -975,7 +1002,10 @@ class ThumbnailWindow(Gtk.Window):
             if self._use_ls:
                 if self._ls:
                     color = self.config.settings.get("active_border_color", "#00FF00")
-                    self._ls.send_active(is_active, color)
+                    width = clamp_border_width(
+                        self.config.settings.get("active_border_width", 4)
+                    )
+                    self._ls.send_active(is_active, color, width)
             else:
                 self._update_border_style()
 
