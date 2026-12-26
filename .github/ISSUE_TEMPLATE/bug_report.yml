@@ -1,0 +1,107 @@
+name: Bug report
+description: Report a crash, capture issue, focus bug, or unexpected behavior in PodSight
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! Please check the Troubleshooting section of `README.md` first, and fill out the environment details below so we can reproduce the issue.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug, plus what you expected to happen instead.
+      placeholder: "Example: Clicking a thumbnail on KDE Wayland briefly flashes the EVE window instead of keeping focus."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact steps to trigger the issue.
+      placeholder: |
+        1. Launch 2 EVE Online clients in Fixed Window mode
+        2. Start PodSight
+        3. Click the second client thumbnail
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: PodSight version and install method
+      description: Output of `python3 podsight.py --version` (or `podsight --version`) and how you installed it (`.deb`, `.rpm`, AppImage, `install.sh`, or git checkout).
+      placeholder: "Example: 0.10.0 (.rpm on Fedora 45)"
+    validations:
+      required: true
+
+  - type: input
+    id: distro
+    attributes:
+      label: Linux distribution and version
+      placeholder: "Example: Fedora 45 / Ubuntu 26.04 / Arch Linux"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: desktop
+    attributes:
+      label: Desktop environment or compositor
+      options:
+        - KDE Plasma 6
+        - GNOME
+        - Sway
+        - Hyprland
+        - Xfce
+        - Cinnamon
+        - i3
+        - Other (mention in details)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: session_type
+    attributes:
+      label: Session type
+      description: Run `echo $XDG_SESSION_TYPE` in a terminal if unsure.
+      options:
+        - wayland
+        - x11
+        - Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: eve_display_mode
+    attributes:
+      label: EVE Online display mode
+      options:
+        - Fixed Window (borderless)
+        - Windowed
+        - Fullscreen
+        - Not applicable / not sure
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: optional_deps
+    attributes:
+      label: Optional packages installed
+      description: Select any optional dependencies you have installed.
+      options:
+        - label: wmctrl
+        - label: xdotool
+        - label: gtk-layer-shell
+        - label: libayatana-appindicator
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Terminal output or logs
+      description: Run `podsight --debug` (or `python3 podsight.py --debug`) from a terminal, or attach `~/.local/state/podsight/podsight.log`. For layer-shell issues, `PODSIGHT_IPC_DEBUG=1` is also helpful.
+      render: shell
+    validations:
+      required: false

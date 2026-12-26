@@ -177,7 +177,7 @@ PODSIGHT_IPC_DEBUG=1 python3 podsight.py  # trace layer-shell IPC messages
 
 ## Contributing and issues
 
-Bug reports and PRs are welcome at [github.com/arsin305/podsight/issues](https://github.com/arsin305/podsight/issues). Please include your distro, desktop environment, `echo $XDG_SESSION_TYPE`, and terminal output when filing an issue.
+Bug reports and PRs are welcome at [github.com/arsin305/podsight/issues](https://github.com/arsin305/podsight/issues). See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, test commands, and pull request guidelines, [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community expectations, [SECURITY.md](SECURITY.md) to report security issues privately, and [ACCESSIBILITY.md](ACCESSIBILITY.md) for accessibility information.
 
 Run the offline checks before opening a PR:
 

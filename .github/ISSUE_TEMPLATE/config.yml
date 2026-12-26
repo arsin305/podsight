@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Troubleshooting Guide
+    url: https://github.com/arsin305/podsight#troubleshooting
+    about: Check common fixes for missing thumbnails, focus switching, and Wayland overlays before opening an issue.
+  - name: Report a Security Vulnerability
+    url: https://github.com/arsin305/podsight/security/advisories/new
+    about: Report security issues privately instead of opening a public issue.

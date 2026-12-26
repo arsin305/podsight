@@ -1,0 +1,42 @@
+name: Feature request
+description: Suggest an improvement or new capability for PodSight
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        PodSight only displays live window previews and switches window focus. Feature requests must comply with CCP's EULA and Third Party Policy (no input broadcasting, automation, or game memory reading).
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or pain point would this improve?
+      placeholder: "Example: When running 4 clients across two monitors, I want to..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how you envision this working.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or extra context
+      description: Any workarounds you currently use, or environment notes (X11/Wayland, distro, compositor).
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: eula_check
+    attributes:
+      label: Scope check
+      options:
+        - label: This request stays within window previews and focus switching (no input broadcasting, automation, or reading game memory).
+          required: true
